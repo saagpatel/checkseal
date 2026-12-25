@@ -17,6 +17,11 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import IO
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+
 
 def check_outputs(outputs: Mapping[str, str | None], inputs: Mapping[str, str | None]) -> None:
     """Raise OSError or ValueError unless every output is a writable file of its own.
@@ -127,26 +132,56 @@ def write_atomic(path: str, content: str | bytes) -> None:
 
 
 def append_whole(path: str, data: bytes) -> None:
-    """Append complete lines, all or none: after a failure the file is as it was."""
-    existed = os.path.exists(path)
+    """Append complete lines, all or none, without touching what others append meanwhile.
+
+    The file is locked where the system can do that. After a failure our own bytes are cut
+    off again, but only if they are still the end of the file. The file is never removed.
+    """
     with open(path, "ab+", buffering=0) as fh:
+        _lock(fh)
         size = fh.seek(0, os.SEEK_END)
+        # An editor may have dropped the last line end; two records on one line are unreadable.
+        if size > 0:
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                data = b"\n" + data
+        written = 0
         try:
-            # An editor may have dropped the last line end; two records on one line are unreadable.
-            if size > 0:
-                fh.seek(-1, os.SEEK_END)
-                if fh.read(1) != b"\n":
-                    data = b"\n" + data
-            _write_all(fh, data)
-        except BaseException:
-            fh.truncate(size)
-            if not existed:
-                fh.close()
-                os.unlink(path)
+            while written < len(data):
+                written += _write(fh, data[written:])
+        except BaseException as exc:
+            _cut_back(fh, path, size, data[:written], exc)
             raise
 
 
-def _write_all(fh: IO[bytes], data: bytes) -> None:
-    view = memoryview(data)
-    while view:
-        view = view[fh.write(view) :]
+def _write(fh: IO[bytes], data: bytes) -> int:
+    return fh.write(data)
+
+
+def _lock(fh: IO[bytes]) -> None:
+    """Wait for other writers. Released on closing. Without locks (Windows, some network disks) go on."""
+    if fcntl is not None:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        except OSError:
+            pass
+
+
+def _cut_back(fh: IO[bytes], path: str, size: int, ours: bytes, cause: BaseException) -> None:
+    if not ours:
+        return
+    line = "the last line"
+    try:
+        end = fh.seek(0, os.SEEK_END)
+        fh.seek(size)
+        added = fh.read(end - size)
+        if added.endswith(ours):
+            fh.truncate(end - len(ours))
+            return
+        fh.seek(0)
+        before = fh.read(size)
+        half = added.rfind(ours) + len(ours) - 1  # the last byte we wrote
+        line = f"line {(before + added[: max(half, 0)]).count(b'\n') + 1}"
+    except OSError:
+        pass
+    raise OSError(f"{path}: {line} may be incomplete, because writing failed: {cause}") from cause

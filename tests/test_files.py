@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import os
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,8 @@ import pytest
 import checkseal.files
 import checkseal.seal
 from checkseal.__main__ import build_parser, main
-from checkseal.model import Enforced
+from checkseal.files import append_whole
+from checkseal.model import Enforced, EnforcedProof
 from checkseal.seal import Seal
 from checkseal.sign.base import SigningTier
 from checkseal.sign.local import LocalKeySigner, write_private_pem
@@ -197,13 +199,13 @@ def test_nothing_is_written_into_the_scanned_folder(tmp_path, output):
     assert _snapshot(tmp_path) == before
 
 
+def _fail(*_args, **_kwargs):
+    raise OSError("no space left on device")
+
+
 def test_a_public_seal_that_cannot_take_its_name_is_kept(tmp_path, signed, monkeypatch, capsys):
     files = _files(tmp_path, "seal-keyless")
-
-    def fail(*_args, **_kwargs):
-        raise PermissionError("the name is taken")
-
-    monkeypatch.setattr(os, "replace", fail)
+    monkeypatch.setattr(os, "replace", _fail)
     assert main(_command("seal-keyless", files)) == 2
     kept = [p for p in files["out"].parent.iterdir() if p.name.startswith(".checkseal-")]
     assert len(kept) == 1 and str(kept[0]) in capsys.readouterr().err
@@ -232,23 +234,90 @@ def test_an_unusable_key_stops_a_scan_before_anything_is_written(tmp_path):
     assert _snapshot(tmp_path) == before
 
 
+def _half_then(action):
+    """A stand-in for one write: puts three quarters on disk, runs `action`, then the disk is full."""
+    real, calls = checkseal.files._write, []  # noqa: SLF001
+
+    def write(fh, data):
+        calls.append(len(data))
+        if len(calls) == 1:
+            return real(fh, data[: len(data) * 3 // 4])  # all of the first row, part of the second
+        if len(calls) == 2:
+            action()
+            _fail()
+        return real(fh, data)
+
+    return write
+
+
 @pytest.mark.parametrize("existed", [True, False])
 def test_a_half_failed_store_write_is_taken_back(tmp_path, monkeypatch, existed):
     files = _files(tmp_path, "seal-skillscan")
     if not existed:
         files["store"].unlink()
-    before = files["store"].read_bytes() if existed else None
-
-    def half(fh, data):
-        fh.write(data[: len(data) * 3 // 4])  # all of the first row, part of the second
-        raise OSError("no space left on device")
-
+    before = files["store"].read_bytes() if existed else b""
     with monkeypatch.context() as patch:
-        patch.setattr(checkseal.files, "_write_all", half)
+        patch.setattr(checkseal.files, "_write", _half_then(lambda: None))
         assert main(_command("seal-skillscan", files)) == 2
-    assert (files["store"].read_bytes() if files["store"].exists() else None) == before
+    assert files["store"].read_bytes() == before  # a store is never removed
     assert main(_command("seal-skillscan", files)) == 0
     assert len(JsonlSealStore(str(files["store"])).read()) == 2 + existed
+
+
+ROW = b'{"writer": "B", "result": "fail"}\n'
+
+
+@pytest.mark.skipif(checkseal.files.fcntl is None, reason="needs file locks")
+@pytest.mark.parametrize("existed", [True, False])
+def test_a_second_writer_waits_and_keeps_its_row(tmp_path, monkeypatch, existed):
+    store = tmp_path / "store"
+    if existed:
+        store.write_bytes(b"old\n")
+    other = threading.Thread(target=append_whole, args=(str(store), ROW))
+
+    def start_other():
+        other.start()
+        other.join(0.3)
+        assert other.is_alive()  # it waits for the lock
+
+    monkeypatch.setattr(checkseal.files, "_write", _half_then(start_other))
+    with pytest.raises(OSError, match="no space"):
+        append_whole(str(store), b"A one\nA two\n")
+    other.join(10)
+    assert store.read_bytes() == (b"old\n" if existed else b"") + ROW
+
+
+@pytest.mark.parametrize("existed", [True, False])
+def test_without_locks_a_failed_write_never_takes_rows_of_another(tmp_path, monkeypatch, existed):
+    store = tmp_path / "store"
+    old = b"old\n" if existed else b""
+    if existed:
+        store.write_bytes(old)
+    monkeypatch.setattr(checkseal.files, "fcntl", None)
+    write = _half_then(lambda: append_whole(str(store), ROW))
+    monkeypatch.setattr(checkseal.files, "_write", write)
+    with pytest.raises(OSError, match=f"line {2 + existed} .*incomplete"):
+        append_whole(str(store), b"A one\nA two\n")
+    assert store.read_bytes() == old + b"A one\nA t\n" + ROW
+
+
+def test_without_locks_rows_added_before_the_failed_write_stay(tmp_path, monkeypatch):
+    store = tmp_path / "store"
+    monkeypatch.setattr(checkseal.files, "fcntl", None)
+    real, calls = checkseal.files._write, []  # noqa: SLF001
+
+    def write(fh, data):
+        calls.append(data)
+        if len(calls) == 1:  # the size was read; now somebody else is quicker
+            with open(store, "ab") as other:
+                other.write(ROW)
+            return real(fh, data[:3])
+        return _fail()
+
+    monkeypatch.setattr(checkseal.files, "_write", write)
+    with pytest.raises(OSError, match="no space"):
+        append_whole(str(store), b"A one\n")
+    assert store.read_bytes() == ROW
 
 
 def test_a_second_run_does_not_store_the_same_rows_again(tmp_path, capsys):
