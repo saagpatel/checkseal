@@ -39,12 +39,12 @@ def _import_sigstore() -> Any:
 
         return sigstore
     except ModuleNotFoundError as exc:  # pragma: no cover - env without the extra
-        raise NotSigned(_SIGSTORE_HINT) from exc
+        raise VCRError(_SIGSTORE_HINT) from exc
 
 
 def _require_text(what: str, value: object) -> None:
     if not isinstance(value, str) or not value.strip():
-        raise NotSigned(f"the {what} must be a text that is not empty")
+        raise VCRError(f"the {what} must be a text that is not empty")
 
 
 def sign_statement_keyless(statement: dict[str, Any] | bytes, *, identity_token: str | None = None) -> str:
@@ -56,9 +56,12 @@ def sign_statement_keyless(statement: dict[str, Any] | bytes, *, identity_token:
     covers the same bytes a T1 ``.intoto.jsonl`` would. The bundle also carries
     the Fulcio cert and the Rekor inclusion proof as verification material.
     """
-    if isinstance(identity_token, str):
-        _require_text("identity token", identity_token)
-    _import_sigstore()
+    try:
+        if isinstance(identity_token, str):
+            _require_text("identity token", identity_token)
+        _import_sigstore()
+    except VCRError as exc:
+        raise NotSigned(str(exc)) from exc
     from sigstore.dsse import Statement
     from sigstore.errors import Error as SigstoreError
     from sigstore.oidc import IdentityToken, detect_credential
