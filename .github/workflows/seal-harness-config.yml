@@ -55,29 +55,33 @@ jobs:
             --store hc.jsonl
 
       - name: Mint the public T2 keyless seal
+        id: sign
         run: |
           name="$(python -I .github/stored_name.py hc.jsonl "$SUBJECT" "")"
-          mkdir signed  # for the seal alone: if a later step fails, all of it is uploaded
+          [ ! -e harness-config.sigstore.json ] || { echo "::error::harness-config.sigstore.json came with the checkout"; exit 1; }
+          folder="$(mktemp -d signed.XXXXXX)"  # for the seal alone: if a later step fails, all of it is uploaded
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
           python -I -m checkseal seal-keyless \
             --store hc.jsonl \
             --subject "$SUBJECT" \
             "--name=$name" \
             --kind harness_config \
-            --out signed/harness-config.unverified.sigstore.json
+            --out "$folder/harness-config.unverified.sigstore.json"
 
       - name: Self-verify the bundle (full Verifier Contract)
         id: verify
         env:
+          FOLDER: ${{ steps.sign.outputs.folder }}
           # The Fulcio SAN for a GitHub Actions workflow is the workflow ref.
           EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-harness-config.yml@${{ github.ref }}
           EXPECTED_ISSUER: https://token.actions.githubusercontent.com
         run: |
-          python -I -m checkseal verify-keyless signed/harness-config.unverified.sigstore.json \
+          python -I -m checkseal verify-keyless "$FOLDER/harness-config.unverified.sigstore.json" \
             --subject "$SUBJECT" \
             --identity "$EXPECTED_IDENTITY" \
             --issuer "$EXPECTED_ISSUER" \
             --proof-root .
-          mv -- signed/harness-config.unverified.sigstore.json harness-config.sigstore.json  # the plain name means: checked
+          mv -- "$FOLDER/harness-config.unverified.sigstore.json" harness-config.sigstore.json  # the plain name means: checked
 
       - name: Upload the T2 seal
         id: upload
@@ -91,11 +95,11 @@ jobs:
       # not pass or could not run (Sigstore out of reach), keep it, but only as unverified. If only the
       # upload above failed, try once more; a new name, because the first may be taken. The job still fails.
       - name: Keep a signed seal that was not uploaded
-        if: ${{ always() && steps.upload.outcome != 'success' && hashFiles('signed/**', 'harness-config.sigstore.json') != '' }}
+        if: ${{ always() && steps.upload.outcome != 'success' && steps.sign.outputs.folder != '' && hashFiles(format('{0}/**', steps.sign.outputs.folder), 'harness-config.sigstore.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           include-hidden-files: true  # a seal that never got its name is there in one
           name: ${{ steps.verify.outcome == 'success' && 'harness-config-t2-seal-second-upload' || 'harness-config-t2-seal-unverified' }}
           path: |
-            signed/
+            ${{ steps.sign.outputs.folder }}/
             harness-config.sigstore.json
