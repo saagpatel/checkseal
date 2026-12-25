@@ -164,7 +164,7 @@ def authentic_entries(draw: st.DrawFn) -> tuple[CheckEntry, dict[str, bytes]]:
             enforced=draw(st.sampled_from([Enforced.ADVISORY, Enforced.OBSERVED])),
         ),
         evidence=Evidence(
-            kind=draw(st.sampled_from(list(EvidenceKind))),
+            kind=draw(st.sampled_from([k for k in EvidenceKind if grade is Grade.C or k != "reviewer-id"])),
             grade=grade,
             digest=draw(sha_hex),
             uri=draw(st.one_of(st.none(), short_text)),

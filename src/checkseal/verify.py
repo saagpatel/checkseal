@@ -39,7 +39,7 @@ from .model import (
 )
 from .sign.base import Identity, SignatureVerifier, SigningTier
 from .statement import parse_statement
-from .trust import check_invariant_e1, render_trust_floor, trust_floor
+from .trust import check_invariant_e1, check_reviewer_grade, render_trust_floor, trust_floor
 
 # Runs the check's gate against config_ref and returns True iff it still enforces.
 ReExecutor = Callable[[CheckEntry], bool]
@@ -191,6 +191,12 @@ def _verify_entries(
             check_invariant_e1(entry)
         except VCRError as exc:
             findings.append(_fail_finding(entry, f"E1 violated: {exc}"))
+            continue
+
+        try:
+            check_reviewer_grade(entry)
+        except VCRError as exc:
+            findings.append(_fail_finding(entry, f"profile rule violated: {exc}"))
             continue
 
         # Step 3: re-execution for enforced + Grade-A.

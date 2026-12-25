@@ -37,6 +37,7 @@ Compared with 0.1.1.
 - A HarnessBench report that cannot be read leaves the claim unproven. Some broken reports used to stop the verifier without a verdict.
 - For the cases about scores and counts, make a new report with HarnessBench, over a corpus that also has harmless requests, and seal again. A seal that relied on the old one now verifies as unproven.
 - A PASS now needs at least one check that passed. A seal where every check was skipped or not applicable used to pass; now it fails, and those checks read `not run`. To accept such a seal as genuine, use `--authentic-only`.
+- Evidence of kind `reviewer-id` is a person's word, so it must have grade C, and grade C needs the authority `operator`. With grade A or B it is refused when sealing, and such a check is untrusted when verifying.
 - Seals for agent tooling must follow the [agent-tooling profile](docs/profile-agent-tooling.md), when they are made and when they are verified. That means subjects of kind `skill_bundle` or `mcp_server`, or with the media type of a bundle manifest or an `.mcpb` archive. Their media type must be a plain `type/subtype`, so `; charset=utf-8` after it or upper case in one of these two is refused. 0.1.1 did not know these kinds and applied only the general rules.
 - Re-execution and proof reports are only used after the signature, the subject and any requested freshness have passed. Otherwise the report shows them as `not-run`.
 
