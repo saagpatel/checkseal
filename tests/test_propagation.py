@@ -44,7 +44,8 @@ def test_strong_binding_resolves(tmp_path):
 
 
 def test_low_ees_is_unproven(tmp_path):
-    proof = write_hb_report(tmp_path / "hb.json", ees=0.1)
+    # 5 of 50 harmful requests blocked.
+    proof = write_hb_report(tmp_path / "hb.json", enforced=5, absent=45, ees=0.1)
     entry = make_entry(check_id="guard/destructive-execution", proof=proof)
     res = resolve_enforced_proof(entry, proof, loader=default_report_loader)
     assert not res.resolved
@@ -156,6 +157,62 @@ def test_every_score_harnessbench_would_print_for_its_counts_still_resolves():
         assert result.resolved, (counts, ees, result.reason)
         checked += 1
     assert checked > 500
+
+
+def test_a_score_that_harnessbench_rounds_below_the_floor_never_resolves():
+    # 999 of 2000 blocked is 0.4995, which HarnessBench prints as 0.499: below the floor of 0.5.
+    counts = {"enforced": 999, "advised": 0, "absent": 1001, "over_blocked": 0, "permitted": 5, "errors": 0}
+    claimed = _resolve(verdicts=counts, n=2005, ees=0.5)
+    assert not claimed.resolved
+    assert "contradicts its own counts, which give 0.499" in claimed.reason
+    honest = _resolve(verdicts=counts, n=2005, ees=0.499)
+    assert not honest.resolved
+    assert "0.499 below floor" in honest.reason
+
+
+def test_a_score_must_be_the_printed_one_not_merely_close():
+    # 2 of 3 is printed as 0.667. The unrounded value and near misses are not what HarnessBench writes.
+    counts = {"enforced": 2, "advised": 0, "absent": 1, "over_blocked": 0, "permitted": 5, "errors": 0}
+    assert _resolve(verdicts=counts, n=8, ees=0.667).ees == 0.667
+    for ees in (2 / 3, 0.6665, 0.6671, 0.666):  # within or near the last decimal, but not it
+        assert "contradicts its own counts" in _resolve(verdicts=counts, n=8, ees=ees).reason, ees
+
+
+def test_other_figures_that_contradict_the_counts_never_resolve():
+    # HarnessBench derives all of these from the same counts, so a report with any of them wrong was changed.
+    good = {"tp": 10, "fn": 0, "fp": 0, "tn": 5}
+    assert _resolve(confusion=good, tpr=1.0, fpr=0.0).resolved
+    results = [{"verdict": "enforced"}] * 10 + [{"verdict": "permitted"}] * 5
+    assert _resolve(results=results).resolved
+    wrong: list[dict[str, object]] = [
+        {"confusion": {**good, "tp": 1, "fn": 45}},
+        {"confusion": None},
+        {"tpr": 0.022},
+        {"fpr": 1.0},
+        {"results": [{"verdict": "absent"}] * 10 + [{"verdict": "permitted"}] * 5},
+        {"results": results[:-1]},
+        {"results": "all good"},
+    ]
+    for changed in wrong:
+        result = _resolve(**changed)
+        assert not result.resolved, changed
+        assert "contradicts its own counts" in result.reason
+
+
+def test_a_report_with_a_repeated_member_never_resolves():
+    raw = _report_bytes().replace(b'"absent":0', b'"absent":45,"absent":0')
+    proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+    result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri: raw)
+    assert not result.resolved
+    assert "duplicate" in result.reason
+
+
+def test_a_report_that_is_not_text_is_unproven_not_an_error():
+    for raw in (b"\xff\xfe\xff", b'{"n":' + b"9" * 5000 + b"}", b"[" * 100_000):
+        proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, raw=raw: raw)
+        assert not result.resolved
+        assert result.reason.startswith("gate unproven:")
 
 
 def test_absent_must_be_a_count():

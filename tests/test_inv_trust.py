@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 import pytest
-from hypothesis import assume, given
+from hypothesis import given
 from hypothesis import strategies as st
 
 from _invariant_support import SIGNER, SealCase, seal_cases, sha_hex
@@ -314,8 +314,6 @@ def test_proof_resolves_only_with_config_binding_class_match_and_enforcing_repor
     real = _real_ees(enforced_n, absent_n, over_blocked_n, permitted_n)
     if ees is None:
         ees = 1.0 if real is None else real
-    # Closer than one step in the last printed place, only rounding decides. Not tested here.
-    assume(real is None or ees == real or not abs(ees - real) < 0.001)
     raw = _hb(
         config_sha=declared,
         corpus=corpus,

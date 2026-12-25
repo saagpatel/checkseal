@@ -91,7 +91,7 @@ def test_full_verify_rejects_the_over_claim(tmp_path, local_signer):
         (b"[]", "JSON object"),
         (
             b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":NaN,"verdicts":{"enforced":1,"advised":0,"absent":0,"over_blocked":0,"permitted":1,"errors":0},"n":2}',
-            "finite",
+            "NaN",
         ),
         (
             b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":1,"verdicts":{"enforced":1.0,"advised":0,"absent":0,"over_blocked":0,"permitted":1,"errors":0},"n":2}',
