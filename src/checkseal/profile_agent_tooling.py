@@ -21,6 +21,8 @@ The stance rendered as rules:
 
 from __future__ import annotations
 
+import re
+
 from .model import CheckKind, Enforced, Grade, Predicate, Result, SubjectKind, VCRError
 from .profile import validate_n1_profile
 
@@ -32,6 +34,9 @@ BUNDLE_MANIFEST_MEDIA_TYPE = "application/vnd.checkseal.bundle-manifest+json"
 #: An MCP Bundle (.mcpb) archive; the subject is the zip bytes as distributed.
 MCPB_MEDIA_TYPE = "application/vnd.mcpb+zip"
 
+_KNOWN_MEDIA_TYPES = (BUNDLE_MANIFEST_MEDIA_TYPE, MCPB_MEDIA_TYPE)
+_PLAIN_MEDIA_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*")
+
 _SCAN_NS = "scan/"
 _RESERVED_NS = ("runtime/",)
 _SUBJECT_KINDS = (
@@ -42,10 +47,17 @@ _SUBJECT_KINDS = (
 
 
 def is_agent_tooling_subject(kind: str, media_type: str | None) -> bool:
-    return kind in (SubjectKind.SKILL_BUNDLE.value, SubjectKind.MCP_SERVER.value) or media_type in {
-        BUNDLE_MANIFEST_MEDIA_TYPE,
-        MCPB_MEDIA_TYPE,
-    }
+    """Whether the profile applies. Another spelling of a kind or type is selected as well,
+    so that ``validate_agent_tooling_profile`` can refuse it instead of never seeing it."""
+    return (
+        kind.strip().lower() in (SubjectKind.SKILL_BUNDLE.value, SubjectKind.MCP_SERVER.value)
+        or _essence(media_type or "") in _KNOWN_MEDIA_TYPES
+    )
+
+
+def _essence(media_type: str) -> str:
+    """The bare type: without parameters, other list members, white space and upper case."""
+    return "".join(re.split("[;,]", media_type)[0].split()).lower()
 
 
 def validate_agent_tooling_profile(predicate: Predicate, *, public: bool) -> None:
@@ -67,6 +79,13 @@ def validate_agent_tooling_profile(predicate: Predicate, *, public: bool) -> Non
             "agent-tooling: subject.mediaType is mandatory — it says which bytes the "
             f"digest covers ({BUNDLE_MANIFEST_MEDIA_TYPE!r} means the canonical "
             "bundle manifest; anything else means the raw bytes of the named artifact)"
+        )
+    if _PLAIN_MEDIA_TYPE.fullmatch(subject.media_type) is None or (
+        _essence(subject.media_type) in _KNOWN_MEDIA_TYPES and subject.media_type not in _KNOWN_MEDIA_TYPES
+    ):
+        raise VCRError(
+            f"agent-tooling: subject media type {subject.media_type!r} must be a plain type/subtype, "
+            "without parameters or spaces, and a known one in its exact spelling"
         )
 
     for entry in predicate.checks:

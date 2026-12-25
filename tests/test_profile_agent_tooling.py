@@ -35,7 +35,7 @@ from checkseal.profile_agent_tooling import (
     MCPB_MEDIA_TYPE,
     validate_agent_tooling_profile,
 )
-from checkseal.seal import sign_local
+from checkseal.seal import sign_keyless, sign_local
 from checkseal.statement import statement_bytes
 from checkseal.verify import verify_local_seal
 from conftest import VALID_SHA, make_entry
@@ -425,6 +425,54 @@ def test_the_verifier_selects_the_profile_by_kind_or_media_type(
     assert report.signature_ok and report.subject_digest_ok
     assert report.authentic is not applies
     assert ("agent-tooling profile violated" in report.render()) is applies
+
+
+@pytest.mark.parametrize("known", [BUNDLE_MANIFEST_MEDIA_TYPE, MCPB_MEDIA_TYPE])
+@pytest.mark.parametrize(
+    "spelling",
+    ["{}; charset=utf-8", "{};", " {}", "{} ", "{}\n", "\t{}", "{}, text/plain", "UPPER", "INNER"],
+)
+@pytest.mark.parametrize("kind", ["artifact", "skill_bundle", "mcp_server"])
+def test_a_known_media_type_counts_only_in_its_exact_spelling(tmp_path, local_signer, known, spelling, kind):
+    """Refused for every way in: signing locally or publicly, and verifying."""
+    media_type = {"UPPER": known.upper(), "INNER": known.replace("/", " / ")}.get(
+        spelling, spelling.format(known)
+    )
+    subject = Subject(kind=kind, digest=sha256_hex(b"x"), name="x", media_type=media_type)
+    predicate = Predicate(subject=subject, checks=[scan_entry()])
+    with pytest.raises(VCRError, match="media"):
+        sign_local(predicate, local_signer)
+    with pytest.raises(VCRError, match="media"):
+        sign_keyless(predicate)
+    payload = statement_bytes(predicate)
+    envelope = Envelope(payload, PAYLOAD_TYPE, [local_signer.sign(pae(PAYLOAD_TYPE, payload))])
+    path = tmp_path / "seal.jsonl"
+    path.write_text(json.dumps(envelope.to_jsonable()))
+    report = verify_local_seal(str(path), local_signer.verifier(), subject_bytes=b"x")
+    assert not report.authentic
+    assert "agent-tooling profile violated" in report.render()
+
+
+@pytest.mark.parametrize("media_type", ["", "zip", "application/", "application/zip; a=b", "a/b/c", "a/b c"])
+def test_agent_tooling_needs_a_plain_media_type(media_type):
+    subject = Subject(kind="mcp_server", digest=VALID_SHA, name="x", media_type=media_type)
+    with pytest.raises(VCRError, match="type/subtype"):
+        validate_agent_tooling_profile(Predicate(subject=subject, checks=[scan_entry()]), public=False)
+
+
+def test_an_ordinary_artifact_keeps_any_media_type(tmp_path, local_signer):
+    subject = Subject(
+        kind="artifact", digest=sha256_hex(b"x"), name="x", media_type="Text/HTML; charset=utf-8"
+    )
+    predicate = Predicate(subject=subject, checks=[scan_entry(check_id="review/editorial")])
+    path = seal_to_path(predicate, local_signer, tmp_path)
+    assert verify_local_seal(str(path), local_signer.verifier(), subject_bytes=b"x").ok
+
+
+def test_another_spelling_of_the_kind_does_not_escape_the_profile(local_signer):
+    subject = Subject(kind="Skill_Bundle ", digest=VALID_SHA, name="x", media_type="application/zip")
+    with pytest.raises(VCRError, match="kind"):
+        sign_local(Predicate(subject=subject, checks=[scan_entry()]), local_signer)
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="the documented commands need a shell")

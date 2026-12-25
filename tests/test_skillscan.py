@@ -244,3 +244,18 @@ def test_an_archive_reported_as_a_folder_manifest_is_refused(tmp_path, kind):
     )
     with pytest.raises(VCRError, match="only for a directory"):
         seed_from_report(report, mcpb)
+
+
+@pytest.mark.parametrize("change", ["{}; charset=utf-8", " {}", "{}\n", "UPPER"])
+def test_an_archive_cannot_pass_as_a_manifest_in_another_spelling(tmp_path, change):
+    known = BUNDLE_MANIFEST_MEDIA_TYPE
+    mcpb = tmp_path / "demo.mcpb"
+    mcpb.write_bytes(b"PK archive bytes")
+    subject = {
+        "kind": "mcp_server",
+        "name": "mcp-server/demo@1.0.0",
+        "digest": sha256_hex(mcpb.read_bytes()),
+        "media_type": known.upper() if change == "UPPER" else change.format(known),
+    }
+    with pytest.raises(VCRError, match="media"):
+        seed_from_report(make_report(subject=subject), mcpb)

@@ -219,6 +219,9 @@ Sealer and verifier select this profile from the subject alone. It applies when 
 - `subject.mediaType` is `application/vnd.checkseal.bundle-manifest+json` or
   `application/vnd.mcpb+zip`, with any kind.
 
+Another spelling of these, such as upper case, extra spaces or a `; charset=utf-8`, selects the profile
+too and is then refused. A selected subject needs a plain `type/subtype` without parameters.
+
 Any other subject gets only the base-model and N1 rules. That includes a registry package sealed
 as kind `artifact` with its own media type, so use the first-class kinds for new seals.
 
