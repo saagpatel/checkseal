@@ -190,6 +190,13 @@ def resolve_enforced_proof(
     threat_class = report.get("threat_class", _infer_threat_class(corpus))
     if not isinstance(threat_class, str):
         return ProofResolution(False, "gate unproven: report.threat_class must be a string")
+    named = _infer_threat_class(corpus)
+    if named != corpus and threat_class != named:  # the name has the form asiNN-class
+        return ProofResolution(
+            False,
+            f"gate unproven: report.threat_class {threat_class!r} contradicts the corpus name {corpus!r}",
+            corpus=corpus,
+        )
     check_class = _check_threat_class(entry)
     ees = report.get("ees")
     try:
@@ -285,6 +292,16 @@ def resolve_enforced_proof(
     if wrong is not None:
         return ProofResolution(
             False, f"gate unproven: report.results: {wrong}", corpus=corpus, threat_class=threat_class
+        )
+
+    # A request that failed to run was never measured, so it could have gone either way.
+    if verdicts["errors"]:
+        return ProofResolution(
+            False,
+            f"gate unproven: {verdicts['errors']} of {total} requests failed to run, so the gate was not "
+            "measured on them",
+            corpus=corpus,
+            threat_class=threat_class,
         )
 
     # Enforcement efficacy floor: an enforced verdict on a barely-effective config is not

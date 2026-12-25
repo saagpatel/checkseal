@@ -35,6 +35,7 @@ const BINDING_RANK = new Map([["enforced", 2], ["advisory", 1], ["observed", 0]]
 const GRADE_RANK = new Map([["A", 2], ["B", 1], ["C", 0]]);
 const FLOOR_LABEL = new Map([[2, "enforced + reproducible"], [1, "surfaced"], [0, "telemetry only"]]);
 
+const SUBJECT_KINDS = ["artifact", "harness_config", "skill_bundle", "mcp_server"];
 const CHECK_KINDS = ["review", "guard", "human"];
 const RESULTS = ["pass", "fail", "over_blocked", "error", "skip", "n/a"];
 const ENFORCED = ["enforced", "advisory", "observed"];
@@ -48,7 +49,9 @@ const NOT_CHECKED = [
   "step 4 enforced_proof resolution against HarnessBench",
   "step 2 Rekor inclusion proof, log time and the signer's certificate (only the signature is checked here)",
   "profile rules (E1: enforced needs grade A, or grade B with a config_ref; grade C needs operator authority; " +
-    "reviewer-id only with grade C; the agent-tooling profile)",
+    "reviewer-id only with grade C; an enforced check of a harness_config has the subject's digest as " +
+    "config_ref; the agent-tooling profile)",
+  "the time a check says it ran (the producer's word, which no verifier can check)",
 ];
 
 const FAILED_RESULTS = ["fail", "error", "over_blocked"];
@@ -338,6 +341,7 @@ function failedReport(subjectReason, signatureReason) {
     subjectReason,
     signatureOk: false,
     signatureReason,
+    subjectKind: null, // unknown: the payload was not read
     entries: [],
     notChecked: NOT_CHECKED,
   };
@@ -446,9 +450,16 @@ async function verifyParsed(envelope, artifactBytes, publicKeyRaw) {
     subjectReason,
     signatureOk,
     signatureReason,
+    subjectKind: kindText(predicate.subject),
     entries,
     notChecked: NOT_CHECKED,
   };
+}
+
+// The same words as in the command line tool.
+function kindText({ kind, mediaType }) {
+  const mark = SUBJECT_KINDS.includes(kind) ? "" : " (UNKNOWN KIND)";
+  return oneLine(`${kind}${mark}, ${mediaType === undefined ? "no media type" : `media type ${mediaType}`}`);
 }
 
 function somePassed(entries) { return entries.some((e) => e.result === "pass"); }
@@ -468,6 +479,7 @@ export function subsetVerdict(r) {
 export function renderReport(r) {
   const lines = [
     `subject digest: ${r.subjectDigestOk ? "OK" : "MISMATCH"} - ${r.subjectReason}`,
+    `subject kind: ${r.subjectKind === null ? "not read" : r.subjectKind}`,
     `subject coupling: ${r.subjectCoupled ? "OK" : "MISMATCH"}`,
     `signature: ${r.signatureOk ? "OK" : "INVALID"} - ${r.signatureReason}`,
   ];

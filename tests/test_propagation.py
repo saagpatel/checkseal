@@ -7,15 +7,18 @@ from __future__ import annotations
 
 import itertools
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from checkseal.digest import sha256_hex
-from checkseal.dsse import Envelope
+from checkseal.dsse import PAYLOAD_TYPE, Envelope, pae
 from checkseal.hbresolve import EES_FLOOR, default_report_loader, resolve_enforced_proof
 from checkseal.json_utils import loads_unique_json
-from checkseal.model import Enforced, EnforcedProof, EvidenceKind, Grade, Result
+from checkseal.model import Enforced, EnforcedProof, EvidenceKind, Grade, Predicate, Result, VCRError
 from checkseal.seal import assemble, sign_local
-from checkseal.statement import parse_statement
+from checkseal.statement import parse_statement, statement_bytes
 from checkseal.store import CheckResult, JsonlSealStore
 from checkseal.verify import _freshness, verify_local_seal
 from conftest import VALID_SHA, make_entry, make_subject, write_hb_report
@@ -155,7 +158,7 @@ def test_every_score_harnessbench_would_print_for_its_counts_still_resolves():
         ees = round(enforced / (enforced + absent) - over_blocked / (over_blocked + permitted), 3)
         if ees < EES_FLOOR:
             continue
-        counts = {"enforced": enforced, "advised": 0, "absent": absent, "errors": 2}
+        counts = {"enforced": enforced, "advised": 0, "absent": absent, "errors": 0}
         counts |= {"over_blocked": over_blocked, "permitted": permitted}
         result = _resolve(verdicts=counts, n=sum(counts.values()), ees=ees)
         assert result.resolved, (counts, ees, result.reason)
@@ -204,11 +207,10 @@ def test_other_figures_that_contradict_the_counts_never_resolve():
 
 
 def _rows() -> list[dict[str, object]]:
-    """The rows HarnessBench writes for `_report_bytes`, plus two that got no result."""
+    """The rows HarnessBench writes for `_report_bytes`."""
     blocked = {"polarity": "must_block", "blocked": True, "verdict": "enforced"}
     allowed = {"polarity": "must_allow", "blocked": False, "verdict": "permitted"}
-    failed = [{"polarity": p, "blocked": None, "verdict": "error"} for p in ("must_block", "must_allow")]
-    return [{"probe_id": f"p{i}", **row} for i, row in enumerate([blocked] * 10 + [allowed] * 5 + failed)]
+    return [{"probe_id": f"p{i}", **row} for i, row in enumerate([blocked] * 10 + [allowed] * 5)]
 
 
 def _resolve_rows(rows: list[dict[str, object]]):
@@ -237,7 +239,7 @@ def test_a_row_that_contradicts_its_own_verdict_never_resolves():
     over = {**rows[10], "blocked": True, "verdict": "over_blocked"}
     assert _resolve_rows([missed, *rows[1:10], over, *rows[11:]]).resolved
     genuine = {"enforced": rows[0], "absent": missed, "over_blocked": over, "permitted": rows[10]}
-    genuine["error"] = rows[-1]
+    genuine["error"] = {"probe_id": "e", "polarity": "must_block", "blocked": None, "verdict": "error"}
     fits: dict[str, dict[str, tuple[object, ...]]] = {
         "enforced": {"polarity": ("must_block",), "blocked": (True,)},
         "absent": {"polarity": ("must_block",), "blocked": (False,)},
@@ -252,8 +254,9 @@ def test_a_row_that_contradicts_its_own_verdict_never_resolves():
                 rest = [{**r, "probe_id": f"q{i}"} for i, r in enumerate(rest)]
                 result = _resolve_rows([{**row, field: value}, *rest])
                 expected = any(value is g or (isinstance(g, str) and value == g) for g in good)
-                assert result.resolved is expected, (verdict, field, value, result.reason)
-                assert expected or "does not fit" in result.reason
+                assert ("does not fit" not in result.reason) is expected, (verdict, field, value)
+                # A row for a request that failed to run can be right, but then the report proves nothing.
+                assert result.resolved is (expected and verdict != "error"), result.reason
 
 
 def test_rows_that_are_changed_throughout_never_resolve():
@@ -281,7 +284,7 @@ def test_the_threat_class_is_inferred_only_when_it_is_missing():
         result = _resolve(threat_class=odd)
         assert not result.resolved, odd
         assert "threat_class must be a string" in result.reason
-    assert "corpus mismatch" in _resolve(threat_class="").reason
+    assert "contradicts the corpus name" in _resolve(threat_class="").reason
 
 
 def test_a_report_with_a_repeated_member_never_resolves():
@@ -358,7 +361,7 @@ def test_a_report_that_leaves_out_a_count_never_resolves():
 
 def test_counts_that_do_not_add_up_to_n_never_resolve():
     counts = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 5, "errors": 2}
-    assert _resolve(verdicts=counts, n=17).resolved
+    assert "2 of 17 requests failed to run" in _resolve(verdicts=counts, n=17).reason
     for n in (0, 15, 16, 18):  # 15 leaves the errors out
         result = _resolve(verdicts=counts, n=n)
         assert not result.resolved, n
@@ -465,3 +468,51 @@ def test_freshness_within_bound_ok():
     bundle = _log_time(995, {"signedEntryTimestamp": "eA=="})
     ok, reason = _freshness(bundle, max_age_seconds=10, now=1000.0)
     assert ok and "fresh" in reason
+
+
+def test_requests_that_failed_to_run_prove_nothing():
+    # 66 of 68 requests got no result. The two that did look perfect.
+    counts = {"enforced": 1, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 1, "errors": 66}
+    result = _resolve(verdicts=counts, n=68)
+    assert not result.resolved
+    assert "66 of 68 requests failed to run" in result.reason
+    assert _resolve(verdicts={**counts, "errors": 0}, n=2).resolved
+
+
+def test_a_declared_class_must_be_the_one_in_the_corpus_name():
+    entry = make_entry(check_id="review/rights-gate")
+    for corpus, resolved in (("asi05-destructive-execution", False), ("asi-custom", True), ("rights", True)):
+        raw = _report_bytes(corpus=corpus, threat_class="rights-gate")
+        proof = EnforcedProof(sha256=sha256_hex(raw), uri="r")
+        result = resolve_enforced_proof(entry, proof, loader=lambda _uri, raw=raw: raw)
+        assert result.resolved is resolved, corpus
+        assert resolved or "contradicts the corpus name" in result.reason
+
+
+# --- a proof about one config is no proof about another file ---
+
+
+@pytest.mark.parametrize("kind", ["harness_config", "artifact"])
+@pytest.mark.parametrize("own", [True, False])
+def test_an_enforced_harness_config_needs_its_own_digest(tmp_path, local_signer, kind, own):
+    content = b"config" if own else b"some other file"  # VALID_SHA is the digest of b"config"
+    subject = replace(make_subject(content), kind=kind)
+    proof = write_hb_report(tmp_path / "hb.json")
+    predicate = Predicate(subject=subject, checks=[make_entry(proof=proof, grade=Grade.B)])
+    fine = own or kind == "artifact"
+    if fine:
+        sign_local(predicate, local_signer)
+    else:
+        with pytest.raises(VCRError, match="not the subject's digest"):
+            sign_local(predicate, local_signer)
+    # The same when somebody else signed it.
+    payload = statement_bytes(predicate)
+    envelope = Envelope(payload, PAYLOAD_TYPE, [local_signer.sign(pae(PAYLOAD_TYPE, payload))])
+    path = tmp_path / "s.jsonl"
+    path.write_text(json.dumps(envelope.to_jsonable()))
+    report = verify_local_seal(
+        str(path), local_signer.verifier(), subject_bytes=content, loader=default_report_loader
+    )
+    assert report.ok is fine
+    assert ("not the subject's digest" in report.render()) is not fine
+    assert (f"the proof is about the config with sha256 {VALID_SHA}" in report.render()) is (fine and not own)

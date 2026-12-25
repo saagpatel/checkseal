@@ -22,16 +22,23 @@ import tempfile
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import TextIO
 
 from .digest import sha256_file
 from .files import check_outputs, write_after, write_atomic
 from .hbresolve import ReportLoader, default_report_loader
-from .model import CheckEntry, Predicate, Subject, SubjectKind
+from .model import CheckEntry, Predicate, Subject, SubjectKind, one_line
 from .seal import assemble, sign_local
 from .store import JsonlSealStore
 from .verify import verify_local_seal
 
 REEXEC_TIMEOUT_SECONDS = 30
+
+
+def _say(*lines: object, file: TextIO | None = None) -> None:
+    """Print lines that may hold names, ids, paths or reasons from files: each stays one line."""
+    for line in lines:
+        print(one_line(line), file=file)
 
 
 def _cmd_keygen(args: argparse.Namespace) -> int:
@@ -48,7 +55,7 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
         except BaseException:
             os.unlink(args.out)  # brand new and unused; left behind it would block a second try
             raise
-    print(f"wrote T1 private key {args.out} (keyid {signer.keyid})")
+    _say(f"wrote T1 private key {args.out} (keyid {signer.keyid})")
     return 0
 
 
@@ -76,7 +83,7 @@ def _cmd_seal(args: argparse.Namespace) -> int:
     signer = load_private_signer(args.key)
     seal = sign_local(predicate, signer, public=False)
     write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
-    print(f"sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
+    _say(f"sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
     return 0
 
 
@@ -94,7 +101,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         reexecutor=reexecutor,
         loader=loader,
     )
-    print(report.render(authentic_only=args.authentic_only))
+    _say(*report.render(authentic_only=args.authentic_only).split("\n"))
     return 0 if report.passes(authentic_only=args.authentic_only) else 1
 
 
@@ -213,7 +220,7 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
     from .model import Authority, Runner, VCRError
     from .profile_agent_tooling import validate_agent_tooling_profile
     from .skillscan import seed_from_report
-    from .store import CheckResult
+    from .store import CheckResult, readable_payload
 
     if (args.key is None) != (args.out is None):
         raise ValueError("--key and --out must be supplied together")
@@ -233,7 +240,7 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
         )
         validate_agent_tooling_profile(seed.predicate, public=False)
     except VCRError as exc:
-        print(f"refused: {exc}", file=sys.stderr)
+        _say(f"refused: {exc}", file=sys.stderr)
         return 2
 
     store = JsonlSealStore(args.store)
@@ -247,6 +254,10 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
     subject = seed.predicate.subject
     label = f"{n} scan check(s) for {subject.name} ({subject.digest[:12]}...)"
     done = []
+
+    results = [CheckResult(subject, entry) for entry in seed.predicate.checks]
+    for result in results:
+        readable_payload(result)  # what the store would refuse stops here, before anything is written
 
     # Sign and write first and store last: the store only grows, so after a failure
     # a second try would otherwise add the same checks again.
@@ -265,10 +276,10 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
             )
         done.append("For a public T2 seal use seal-keyless with the same options, but without --key.")
 
-    new = store.append_new(CheckResult(subject, entry) for entry in seed.predicate.checks)
+    new = store.append_new(results)
     if new < n:
         done.append(f"{n - new} of {n} were already in the store and were not stored again")
-    print("\n".join(done))
+    _say(*done)
     return 0
 
 
@@ -301,7 +312,7 @@ def _cmd_seal_keyless(args: argparse.Namespace) -> int:
         return (seal.bundle_json or "").encode("utf-8")
 
     write_after(args.out, sign)
-    print(f"keyless-sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
+    _say(f"keyless-sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
     return 0
 
 
@@ -323,9 +334,9 @@ def _cmd_verify_keyless(args: argparse.Namespace) -> int:
         )
     except KeylessVerificationError as exc:
         # A refused seal is a failed verification (1), not a problem running the check (2).
-        print(f"{exc}\nVERDICT: FAIL")
+        _say(exc, "VERDICT: FAIL")
         return 1
-    print(report.render(authentic_only=args.authentic_only))
+    _say(*report.render(authentic_only=args.authentic_only).split("\n"))
     return 0 if report.passes(authentic_only=args.authentic_only) else 1
 
 
@@ -423,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
         return int(args.func(args))
     except (OSError, ValueError, RuntimeError) as exc:
-        print(f"checkseal: {type(exc).__name__}: {exc}", file=sys.stderr)
+        _say(f"checkseal: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 
 

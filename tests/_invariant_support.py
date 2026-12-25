@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -119,7 +120,7 @@ def _hb_report(config_ref: str) -> bytes:
 
 
 @st.composite
-def authentic_entries(draw: st.DrawFn) -> tuple[CheckEntry, dict[str, bytes]]:
+def authentic_entries(draw: st.DrawFn, subject: Subject) -> tuple[CheckEntry, dict[str, bytes]]:
     """An entry that a correct verifier must trust, plus any proof bytes it needs.
 
     Covers advisory/observed at every grade the N1 profile allows, and enforced
@@ -127,13 +128,13 @@ def authentic_entries(draw: st.DrawFn) -> tuple[CheckEntry, dict[str, bytes]]:
     """
     proofs: dict[str, bytes] = {}
     runtime = Runtime(
-        ran_at=draw(short_text),
+        ran_at=draw(st.datetimes(timezones=st.just(UTC))).isoformat(),
         runner=draw(st.sampled_from(list(Runner))),
         duration_ms=draw(st.one_of(st.none(), st.integers(min_value=0, max_value=2**53))),
         env_digest=draw(st.one_of(st.none(), sha_hex)),
     )
     if draw(st.booleans()):
-        config_ref = draw(sha_hex)
+        config_ref = subject.digest if subject.kind == "harness_config" else draw(sha_hex)
         raw = _hb_report(config_ref)
         uri = f"mem://{sha256_hex(raw)}"
         proofs[uri] = raw
@@ -197,7 +198,7 @@ class SealCase:
 def seal_cases(draw: st.DrawFn, max_checks: int = 3) -> SealCase:
     artifact = draw(st.binary(max_size=64))
     subject = draw(subjects(artifact))
-    pairs = draw(st.lists(authentic_entries(), min_size=1, max_size=max_checks))
+    pairs = draw(st.lists(authentic_entries(subject), min_size=1, max_size=max_checks))
     proofs: dict[str, bytes] = {}
     for _, p in pairs:
         proofs.update(p)

@@ -318,3 +318,38 @@ def test_a_store_of_another_make_is_read_once_and_held_to_the_same_rules(tmp_pat
     assert entry.provenance.authority is Authority.AGENT
     with pytest.raises(VCRError, match="stored for"):
         assemble(Plain(), _wrong_kind(subject))
+
+
+@pytest.mark.parametrize(
+    ("ran_at", "fine"),
+    [
+        ("2026-08-16T00:00:00Z", True),
+        ("2026-08-16T00:00:00.5+02:00", True),
+        ("", False),
+        ("never", False),
+        ("2099", False),
+        ("2026-08-16", False),
+        ("2026-08-16T00:00:00", False),
+    ],
+)
+def test_a_check_says_when_it_ran_before_it_is_stored_or_sealed(tmp_path, local_signer, ran_at, fine):
+    entry = make_entry(enforced=Enforced.ADVISORY)
+    entry = replace(entry, runtime=replace(entry.runtime, ran_at=ran_at))
+    predicate = Predicate(subject=make_subject(b"body"), checks=[entry])
+    store = JsonlSealStore(str(tmp_path / "t0.jsonl"))
+    for action in (
+        lambda: store.append(CheckResult(predicate.subject, entry)),
+        lambda: sign_local(predicate, local_signer),
+    ):
+        if fine:
+            action()
+        else:
+            with pytest.raises(VCRError, match="time zone"):
+                action()
+    # A seal that exists keeps its verdict, and the report says whose word the time is.
+    payload = statement_bytes(predicate)
+    envelope = Envelope(payload, PAYLOAD_TYPE, [local_signer.sign(pae(PAYLOAD_TYPE, payload))])
+    (tmp_path / "s").write_text(json.dumps(envelope.to_jsonable()))
+    report = verify_local_seal(str(tmp_path / "s"), local_signer.verifier(), subject_bytes=b"body")
+    assert report.ok
+    assert f"(the producer's word): {ran_at}" in report.render()

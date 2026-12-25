@@ -198,7 +198,7 @@ test("a genuine seal reads as a pass only when its checks passed", async () => {
     results.split(",").forEach((result, i) => {
       const skipped = result === "skip" || result === "n/a";
       assert.equal(r.entries[i].result, result);
-      assert.equal(lines[3 + i].includes(`result=${result} (not run)`), skipped, lines[3 + i]);
+      assert.equal(lines[4 + i].includes(`result=${result} (not run)`), skipped, lines[4 + i]);
     });
   }
 });
@@ -290,7 +290,7 @@ test("text from the seal cannot add lines or turn the text around in the report"
       assert.doesNotMatch(reason, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, name);
     }
     const lines = renderReport(r).split(/[\n\r\u0085\u2028\u2029]/);
-    assert.equal(lines.length, 6 + r.entries.length, name);
+    assert.equal(lines.length, 7 + r.entries.length, name);
     assert.equal(lines.filter((line) => line.startsWith("signature: ")).length, 1, name);
   }
   const key = `-----BEGIN PUBLIC KEY-----\n${f.pubkey_raw_b64}\n-----END PUBLIC KEY-----\n`;
