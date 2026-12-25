@@ -207,13 +207,16 @@ def write_after(path: str, make: Callable[[], bytes]) -> None:
     """Write what `make` returns, when making it cannot be undone, such as a public signature.
 
     The temporary file is there before `make` runs. If a later step fails, the content is not
-    lost: it stays in that file, which only its owner can read, or is printed whole.
+    lost: it stays in that file, which only its owner can read, or is printed whole. If `make`
+    has started but returns nothing, a line says so: what it did in public may stand.
     """
     fd, temporary, data, written = -1, "", None, False
+    started = False
     with _signals() as hold:
         try:
             with undisturbed(path):  # also shows before `make` whether the folder can be locked
                 fd, temporary = _temporary_beside(path)
+            started = True
             data = make()
             _write_and_sync(fd, data)
             written = True
@@ -222,6 +225,8 @@ def write_after(path: str, make: Callable[[], bytes]) -> None:
             hold()
         except BaseException:
             hold()
+            if started and data is None:
+                _say(f"checkseal: signing for {path} stopped; a public log entry may exist without a seal")
             _keep_or_say(path, fd, temporary, data, written=written)
             raise
 
@@ -401,7 +406,7 @@ def _lock(fh: Any, path: str, *, writing: bool, what: str = "the store") -> bool
     return False
 
 
-def _unlock(fh: IO[bytes]) -> None:
+def _unlock(fh: Any) -> None:
     try:
         fcntl.flock(fh, fcntl.LOCK_UN) if fcntl is not None else _windows_lock(fh, msvcrt.LK_UNLCK)
     except OSError:
@@ -469,7 +474,7 @@ def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
         except BaseException:
             hold()
             for path, kept in old.items():
-                _put_back(places[path], kept, *ready[path])
+                _put_back(places[path], kept, *ready[path], files[path], locked=locked)
             raise
         finally:
             for temporary, _made in ready.values():
@@ -502,7 +507,9 @@ def _folders_locked(folders: Collection[str]) -> Iterator[bool]:
         yield locked
     finally:
         for fd, _folder_name in opened.values():
-            os.close(fd)  # this unlocks as well
+            if fcntl is not None:
+                _unlock(fd)  # closing is not enough if another thread has started a process meanwhile
+            os.close(fd)
 
 
 def _is_ours(path: str, made: os.stat_result, content: bytes | None = None) -> bool:
@@ -528,12 +535,29 @@ def _kept(path: str, name: str) -> str | None:
     return name
 
 
-def _put_back(path: str, kept: str | None, temporary: str, made: os.stat_result) -> None:
-    if os.path.lexists(temporary) or not _is_ours(path, made):  # never there, or replaced since
-        if kept is not None:
-            _remove(kept)
-        return
+def _put_back(
+    path: str, kept: str | None, temporary: str, made: os.stat_result, data: bytes, *, locked: bool
+) -> None:
+    """Undo our own replacement, if it happened. Someone else's newer file stays. In doubt the old one
+    is kept and named."""
     try:
-        os.unlink(path) if kept is None else os.replace(kept, path)
+        there = Path(path).read_bytes()
+        same = os.path.samestat(os.lstat(path), made)  # not on every disk does a file keep its number
     except OSError:
-        _say(f"checkseal: {path} is new, but the rest failed" + (f"; the old one is {kept}" if kept else ""))
+        there, same = None, False
+    if os.path.lexists(temporary):
+        done = os.path.lexists(path)  # nothing has changed
+    elif there == data and (same or locked):
+        try:
+            return os.unlink(path) if kept is None else os.replace(kept, path)
+        except OSError:
+            done = False
+    else:
+        done = there is not None and there != data and not same
+    if done and kept is not None:
+        _remove(kept)
+    elif not done:
+        _say(
+            f"checkseal: {path} may be new, but the rest failed"
+            + (f"; the old one is {kept}" if kept else "")
+        )
