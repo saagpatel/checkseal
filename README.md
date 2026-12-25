@@ -135,7 +135,8 @@ runner, and wheel packaging.
   lock files, but they only ran against stand-ins on other systems.
 - Reading and writing a JSONL store lock the file where the disk allows it (some network
   disks do not). Without a lock, or when a program is killed while it writes, an
-  incomplete line can stay. The next use names it; nothing repairs it.
+  incomplete line can stay. The next use names it; nothing repairs it. On a disk without
+  locks, let only one program write to a store at a time.
 - Browser checks do not establish Rekor inclusion or live Sigstore behavior.
 - Hosted receipt delivery and runtime receipts are outside this repository's
   current verification contract.
