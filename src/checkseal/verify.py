@@ -323,7 +323,7 @@ def verify_keyless_seal(
     Requires the keyless extra. Rekor inclusion is verified inside sigstore; the
     freshness (not-after) policy is applied here against the bundle's log time.
     """
-    from .sign.keyless import verify_bundle_keyless
+    from .sign.keyless import as_sigstore_reads, verify_bundle_keyless
 
     payload, identity = verify_bundle_keyless(
         bundle_json, expected_identity=expected_identity, expected_issuer=expected_issuer
@@ -334,6 +334,8 @@ def verify_keyless_seal(
     subject_ok, subject_reason = _check_subject(
         predicate, subject_path=subject_path, subject_bytes=subject_bytes
     )
+    if max_age_seconds is not None:
+        bundle_json = as_sigstore_reads(bundle_json)
     freshness_ok, freshness_reason = _freshness(bundle_json, max_age_seconds=max_age_seconds, now=now)
 
     entries = _verify_entries(
@@ -357,7 +359,12 @@ def verify_keyless_seal(
 
 
 def _freshness(bundle_json: str, *, max_age_seconds: int | None, now: float | None) -> tuple[bool, str]:
-    """Return (ok, reason). A requested bound that cannot be evaluated fails closed."""
+    """Return (ok, reason). A requested bound that cannot be evaluated fails closed.
+
+    Call it only after sigstore accepted the bundle. The inclusion proof and the separate
+    timestamp do not cover integratedTime. Only the log's inclusion promise signs it, and
+    sigstore checks that promise only when there is one, so without it the time is not used.
+    """
     if max_age_seconds is None:
         return True, "Rekor inclusion verified; no freshness bound requested"
     try:
@@ -365,10 +372,13 @@ def _freshness(bundle_json: str, *, max_age_seconds: int | None, now: float | No
         # Rekor integratedTime lives in the bundle's verification material.
         tlog = bundle.get("verificationMaterial", {}).get("tlogEntries", [{}])
         integrated = int(tlog[0].get("integratedTime", 0))
-    except (json.JSONDecodeError, KeyError, IndexError, ValueError, TypeError):
+        promise = (tlog[0].get("inclusionPromise") or {}).get("signedEntryTimestamp")
+    except (json.JSONDecodeError, KeyError, IndexError, ValueError, TypeError, AttributeError):
         return False, "freshness bound requested but Rekor integratedTime is unreadable (fail closed)"
     if integrated <= 0:
         return False, "freshness bound requested but Rekor integratedTime is absent (fail closed)"
+    if not promise:
+        return False, "freshness bound requested but the log time is not covered by the log's signature"
     current = now if now is not None else time.time()
     age = current - integrated
     if age <= max_age_seconds:

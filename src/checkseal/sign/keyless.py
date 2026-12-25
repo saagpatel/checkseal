@@ -74,6 +74,16 @@ def sign_statement_keyless(statement: dict[str, Any], *, identity_token: str | N
     return bundle.to_json()
 
 
+def as_sigstore_reads(bundle_json: str) -> str:
+    """The bundle written out again from sigstore's own reading of it.
+
+    Whatever is read from the bundle after verification must be what sigstore verified.
+    """
+    from sigstore.models import Bundle
+
+    return Bundle.from_json(bundle_json).to_json()
+
+
 def verify_bundle_keyless(
     bundle_json: str,
     *,

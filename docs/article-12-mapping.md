@@ -21,7 +21,7 @@ describe — so an open format can satisfy that shape without a proprietary comp
 | Traceability to a specific system state | `subject.digest` pins the exact bytes examined; `check.config_ref` pins the exact ruleset; `runtime.env_digest` pins the environment — reconstruction is by digest, not by narrative |
 | Reliability of the record after the fact | DSSE-wrapped in-toto Statement: the signature covers the exact payload bytes; any alteration invalidates it (tamper evidence) |
 | Attribution of the record | Signing tiers: public seals are Sigstore keyless (T2) — the certificate binds the record to an identity and issuer; a signature proves *who recorded*, never *truth* |
-| Time anchoring / retention | T2 seals carry Rekor transparency-log inclusion with `integratedTime`; a verifier can enforce a freshness bound that **fails closed** when the log time is unreadable |
+| Time anchoring / retention | T2 seals carry Rekor transparency-log inclusion with `integratedTime`; a verifier can enforce a freshness bound that **fails closed** when the log time is unreadable or not signed by the log |
 | Distinguishing recorded outcome from asserted authority | The verifier splits `authentic` (signed, digest-bound, fresh) from `checks_passed` (the verdicts themselves); `trust_floor` is displayed, never a bare claim |
 
 ## What the format deliberately does not claim

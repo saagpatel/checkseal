@@ -266,10 +266,21 @@ def test_freshness_no_bound_ok():
     assert ok
 
 
+def _log_time(integrated: int, promise: object) -> str:
+    entry = {"integratedTime": integrated, "inclusionPromise": promise}
+    return json.dumps({"verificationMaterial": {"tlogEntries": [entry]}})
+
+
 def test_freshness_stale_fails():
-    bundle = '{"verificationMaterial":{"tlogEntries":[{"integratedTime":100}]}}'
+    bundle = _log_time(100, {"signedEntryTimestamp": "eA=="})
     ok, reason = _freshness(bundle, max_age_seconds=10, now=1000.0)
     assert not ok and "STALE" in reason
+
+
+def test_freshness_needs_a_time_the_log_signed():
+    for promise in (None, {}, {"signedEntryTimestamp": ""}):
+        ok, reason = _freshness(_log_time(995, promise), max_age_seconds=10, now=1000.0)
+        assert not ok and "not covered by the log's signature" in reason
 
 
 def test_freshness_unreadable_fails_closed():
@@ -278,6 +289,6 @@ def test_freshness_unreadable_fails_closed():
 
 
 def test_freshness_within_bound_ok():
-    bundle = '{"verificationMaterial":{"tlogEntries":[{"integratedTime":995}]}}'
+    bundle = _log_time(995, {"signedEntryTimestamp": "eA=="})
     ok, reason = _freshness(bundle, max_age_seconds=10, now=1000.0)
     assert ok and "fresh" in reason

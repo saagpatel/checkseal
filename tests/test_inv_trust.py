@@ -357,10 +357,12 @@ def test_proof_resolves_only_with_config_binding_class_match_and_enforcing_repor
         st.just([]),
     ),
     st.floats(0, 2 * 10**9, allow_nan=False),
-    st.sampled_from(["normal", "no tlog", "not json", "empty list"]),
+    st.sampled_from(["normal", "normal", "no promise", "no tlog", "not json", "empty list"]),
 )
 def test_freshness_bound_fails_closed(max_age: int | None, integrated: Any, now: float, shape: str) -> None:
     entry_obj: dict[str, Any] = {} if integrated is None else {"integratedTime": integrated}
+    if shape != "no promise":
+        entry_obj["inclusionPromise"] = {"signedEntryTimestamp": "eA=="}
     bundle: Any = {"verificationMaterial": {"tlogEntries": [entry_obj]}}
     if shape == "no tlog":
         bundle = {"verificationMaterial": {}}
@@ -398,7 +400,8 @@ def test_keyless_path_runs_external_work_only_after_subject_and_freshness(
     from checkseal.verify import verify_keyless_seal
 
     now = 1_800_000_000.0
-    bundle = json.dumps({"verificationMaterial": {"tlogEntries": [{"integratedTime": str(int(now) - age)}]}})
+    log_entry = {"integratedTime": str(int(now) - age), "inclusionPromise": {"signedEntryTimestamp": "eA=="}}
+    bundle = json.dumps({"verificationMaterial": {"tlogEntries": [log_entry]}})
     identity = Identity(tier=SigningTier.T2, subject="ci@example.invalid", attested_authority=True)
     calls: list[str] = []
 
@@ -410,8 +413,11 @@ def test_keyless_path_runs_external_work_only_after_subject_and_freshness(
         calls.append("loader")
         return case.proofs[uri]
 
-    with mock.patch(
-        "checkseal.sign.keyless.verify_bundle_keyless", return_value=(case.envelope.payload, identity)
+    with (
+        mock.patch(
+            "checkseal.sign.keyless.verify_bundle_keyless", return_value=(case.envelope.payload, identity)
+        ),
+        mock.patch("checkseal.sign.keyless.as_sigstore_reads", side_effect=lambda text: text),
     ):
         report = verify_keyless_seal(
             bundle,

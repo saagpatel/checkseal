@@ -233,7 +233,8 @@ def test_scanner_failure_renders_as_error_never_clean(tmp_path, local_signer):
 def test_stale_seal_fails_closed():
     from checkseal.verify import _freshness
 
-    bundle = json.dumps({"verificationMaterial": {"tlogEntries": [{"integratedTime": 1_000_000}]}})
+    entry = {"integratedTime": 1_000_000, "inclusionPromise": {"signedEntryTimestamp": "eA=="}}
+    bundle = json.dumps({"verificationMaterial": {"tlogEntries": [entry]}})
     ok, reason = _freshness(bundle, max_age_seconds=86_400, now=1_000_000 + 200_000)
     assert not ok
     assert "STALE" in reason

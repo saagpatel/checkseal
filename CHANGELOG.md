@@ -18,7 +18,7 @@ Compared with 0.1.1.
   - You need permission to write in the folder, even when the file is already there.
 - Errors such as a missing file or a malformed seal now print one line and exit with 2. Before, they printed a Python traceback and exited with 1. A failed verification still exits with 1. For `verify-keyless` that includes a seal that Sigstore refuses.
 - `verify_keyless_seal` and `sign_keyless` raise `checkseal.VCRError` when Sigstore reports an error, and no longer the `sigstore` package's own error. The original is in `__cause__`.
-- `--max-age` needs the log time that Sigstore's first-generation log puts in a seal. `sigstore` 4 can also sign with the second-generation log, which gives no such time, and picks it when Sigstore's production settings offer it. The settings shipped with `sigstore` 4.6.0 name only the first. A seal without a log time fails `--max-age` and still verifies without it.
+- `--max-age` now needs a log time that is covered by the log's signature. Otherwise the freshness line says so, the verdict is FAIL and the exit code is 1. Without `--max-age` nothing changes. The settings shipped with `sigstore` 4.6.0 use a log that signs the time. `sigstore` 4 can also use a newer kind of log that gives no such time, if Sigstore's production settings offer it, and seals from that log fail `--max-age`.
 - A `--reexec` command is stopped after 30 seconds, and the check then counts as not confirmed. It used to run without a limit.
 
 **Seals and reports that passed before and may fail now**
