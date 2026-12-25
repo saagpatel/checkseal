@@ -21,6 +21,7 @@ from checkseal.model import (
     CheckEntry,
     CheckKind,
     Enforced,
+    EnforcedProof,
     Evidence,
     EvidenceKind,
     Grade,
@@ -71,6 +72,11 @@ def main() -> None:
         ).envelope.to_jsonable()
         for results in (["skip", "n/a"], ["fail"], ["fail", "skip"], ["pass", "skip"], ["pass", "fail"])
     }
+    config = replace(entry.check, config_ref=subject.digest)
+    for name, proof in (("no proof", None), ("proof", EnforcedProof(sha256=subject.digest, uri="r.json"))):
+        verdict = Verdict(result=Result.PASS, enforced=Enforced.ENFORCED, enforced_proof=proof)
+        check = replace(entry, check=config, verdict=verdict, evidence=replace(entry.evidence, grade=Grade.A))
+        recorded[name] = sign_local(Predicate(subject=subject, checks=[check]), signer).envelope.to_jsonable()
     other = LocalKeySigner.generate()
 
     raw = seal.envelope.payload

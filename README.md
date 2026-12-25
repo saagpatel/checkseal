@@ -75,7 +75,26 @@ that `checkseal seal-skillscan` recorded in the store. If the check after signin
 or cannot run, the job fails and the seal comes as `checkseal-t2-seal-unverified`. Do not
 publish that one before `checkseal verify-keyless` accepts it.
 
+## What the words mean
+
+- **enforced**: the check blocks. It needs a proof, a HarnessBench report that measured this very config.
+- **advisory**: the check warns, and nothing is blocked.
+- **observed**: the result was only written down.
+- **Grade A**: anyone can run the check again. An enforced one is confirmed with `--reexec`.
+- **Grade B**: a fixed record, such as a log, known by its digest.
+- **Grade C**: a person's word. It needs the authority `operator` and cannot back an enforced check.
+- **T1**: signed with your own Ed25519 key, offline.
+- **T2**: signed through Sigstore, tied to an identity and written to a public log. Public seals need it.
+
 ## Verification
+
+For a T2 seal, say who must have signed it:
+
+```bash
+checkseal verify-keyless seal.sigstore.json --subject ./artifact \
+  --identity https://github.com/OWNER/REPO/.github/workflows/seal.yml@refs/heads/main \
+  --issuer https://token.actions.githubusercontent.com
+```
 
 The CLI checks the live subject digest, signature, requested freshness, Grade A
 re-execution, and HarnessBench proof resolution when an explicit proof root or
@@ -83,8 +102,8 @@ resolver is supplied. Proof and re-execution work runs only after authentication
 and subject binding succeed. The browser verifier at
 [`examples/receipts.html`](https://github.com/saagpatel/checkseal/blob/main/examples/receipts.html) checks a smaller subset: the
 subject digest, Statement/predicate coupling, Ed25519 signature, and trust floor.
-It says when not every check in a genuine seal passed, or none did. It does not verify Rekor
-inclusion, re-execution, HarnessBench proofs, or the profile rules.
+It says when not every check in a genuine seal passed or can be trusted. It does not verify
+Rekor inclusion, re-execution, or HarnessBench proofs.
 
 ## Profiles
 

@@ -16,6 +16,7 @@ record, an ``enforced_proof`` pointer, another evidence kind or grade, or a chec
 human or a guard is the wrong lane and must not ride out under a judge-run seal. A receipt
 covers one judge in one run, and each check once. A sealed judge sitting is therefore tamper-evident and
 attributable without re-running it, while claiming exactly the enforcement it has -- none.
+A receipt does not say how many rows it had, so one that lost rows cannot be recognized.
 """
 
 from __future__ import annotations
