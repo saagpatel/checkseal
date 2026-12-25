@@ -254,9 +254,9 @@ def resolve_enforced_proof(
     # producer-controlled, so a name/class match is forgeable (rename the check
     # and any corpus "covers" it). The only unforgeable binding is a config_sha256
     # declared by HarnessBench equal to the seal's check.config_ref: to resolve,
-    # the producer must exhibit an HB report that measured THIS exact config. Until
-    # HB declares config_sha256 (CONTRACT-DELTA ask b), nothing resolves, and the
-    # verifier renders "gate unproven" rather than trusting a forgeable name match.
+    # the producer must exhibit an HB report that measured THIS exact config. A report
+    # that declares no config_sha256 (CONTRACT-DELTA ask b) never resolves: the verifier
+    # renders "gate unproven" rather than trusting a forgeable name match.
     declared_sha = report.get("config_sha256")
     strong = bool(
         isinstance(declared_sha, str)
