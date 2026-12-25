@@ -12,6 +12,7 @@ spelled out rather than inferred.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -253,8 +254,6 @@ class Check:
 
 
 def _valid_check_id(cid: str) -> bool:
-    import re
-
     return re.fullmatch(r"[a-z0-9]+(/[a-z0-9-]+)*", cid) is not None
 
 
@@ -373,7 +372,9 @@ def check_ran_at(entry: CheckEntry) -> None:
     verify the time itself: it is what the producer says.
     """
     try:
-        known = datetime.fromisoformat(entry.runtime.ran_at).tzinfo is not None
+        # fromisoformat takes any character between date and time, also a line break.
+        plain = re.fullmatch(r"[0-9W-]+T[0-9:.,+Z-]+", entry.runtime.ran_at) is not None
+        known = plain and datetime.fromisoformat(entry.runtime.ran_at).tzinfo is not None
     except ValueError:
         known = False
     _require(

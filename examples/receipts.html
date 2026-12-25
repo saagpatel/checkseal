@@ -46,7 +46,7 @@
     </main>
 
     <script type="module">
-      import { oneLine, parseSealFile, resultText, subsetVerdict, verifySeal } from "../js/checkseal_verify.mjs";
+      import { floorText, oneLine, parseSealFile, resultText, subsetVerdict, verifySeal } from "../js/checkseal_verify.mjs";
 
       const SEAL_URL = "./artifacts/field-manual.intoto.jsonl";
       const KEY_URL = "./artifacts/field-manual.verify-key.pem";
@@ -90,13 +90,14 @@
           const row = text("div", "", "check");
           row.append(text("strong", e.checkId));
           row.append(document.createTextNode(" "));
-          row.append(text("span", `trust_floor: ${e.trustFloorLabel}`, `floor ${floorClass(e.trustFloor)}`));
+          row.append(text("span", `trust_floor: ${floorText(e)}`, `floor ${floorClass(e.trustFloor)}`));
           row.append(text("div", `result: ${resultText(e.result)} · binding: ${e.enforced}`, "note"));
+          if (e.problem !== null) row.append(text("div", `not trusted: ${e.problem}`, "no"));
           card.append(row);
         }
         const verdict = text("p", "", "verdict");
         verdict.append("browser-checkable subset: ");
-        const good = r.authenticSubset && r.checksPassed;
+        const good = subsetVerdict(r) === "PASS";
         verdict.append(text("span", r.authenticSubset ? subsetVerdict(r) : "INCOMPLETE", good ? "ok" : "no"));
         card.append(verdict);
         document.getElementById("notchecked").textContent =

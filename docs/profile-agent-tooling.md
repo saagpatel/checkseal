@@ -238,7 +238,7 @@ an allowed subject kind and a media type; ids in `scan/` and none in `runtime/`;
 and the N1 rules. One broken rule makes **every** check of the seal untrusted, so the seal is not
 authentic and `--authentic-only` fails too. Re-execution and proof lookup are then skipped.
 
-The browser verifier (`js/checkseal_verify.mjs`) does not apply this profile and says so in its report.
+The browser verifier (`js/checkseal_verify.mjs`) applies the same rules.
 
 ### Comparing an installed folder
 

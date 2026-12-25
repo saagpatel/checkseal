@@ -28,7 +28,7 @@ async function handle(req) {
           artifactBytes: bytes(req.artifact),
           publicKeyRaw: req.pubkey === null ? undefined : bytes(req.pubkey),
         });
-        return { report };
+        return { report, verdict: mod.subsetVerdict(report), text: mod.renderReport(report) };
       } catch (err) {
         return { threw: `${err.name}: ${err.message}` };
       }

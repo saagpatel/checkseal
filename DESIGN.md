@@ -63,9 +63,10 @@ eligible Grade-A checks; evidence content remains producer-trusted.
 **D4 — `examples/receipts.html` verify → CLI is the full contract, page is an
 honest subset.** The browser page recomputes the live subject digest, checks
 Statement/predicate coupling and the Ed25519 signature, and renders `trust_floor`.
-A genuine seal in which no check passed does not read as PASS there. The page does not
-verify Rekor inclusion, re-execute checks, resolve HarnessBench proofs or apply the
-profile rules. Evidence digests remain producer assertions in both clients.
+It reads as PASS only when a check passed, none failed and none breaks a rule in the
+seal itself. The page does not verify Rekor inclusion, re-execute checks or resolve
+HarnessBench proofs, so it calls every enforced check claimed. Evidence digests remain
+producer assertions in both clients.
 
 ## CONTRACT-DELTA FOR HOME BASE
 
@@ -105,7 +106,8 @@ The figures of a report must agree with each other as well: the score with the c
 the counts with the rows in `results`, and each row's verdict with its `polarity` and
 `blocked`. No request may have failed to run (`errors` must be 0), because it was never
 measured. Each `probe_id` counts once. Only the verdict
-is required in a row; the other three are checked when they are there.
+is required in a row; the other three are checked when they are there. A report cannot
+show requests that were left out of it, so the proof line gives the counts.
 
 ## Modeling choices I own (flagged, not core-schema changes)
 

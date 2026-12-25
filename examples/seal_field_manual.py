@@ -41,6 +41,7 @@ from checkseal.model import (
     Runtime,
     Subject,
     SubjectKind,
+    one_line,
 )
 from checkseal.seal import sign_local
 from checkseal.sign.local import load_private_signer
@@ -117,7 +118,7 @@ def main() -> None:
     seal = sign_local(predicate, signer, public=False)
     with open(args.out, "w", encoding="utf-8") as fh:
         fh.write(seal.to_intoto_jsonl() + "\n")
-    print(f"sealed {len(predicate.checks)} real checks for {name_of(subject)} -> {args.out}")
+    print(f"sealed {len(predicate.checks)} real checks for {one_line(name_of(subject))} -> {args.out}")
     print(f"subject sha256 {subject_digest[:16]}...  rights digest {rights_digest[:16]}...")
 
 

@@ -88,3 +88,24 @@ def test_a_refused_run_changes_nothing(tmp_path, example, fault):
     assert key.read_bytes() == content
     assert not (tmp_path / "store").exists()
     assert not (tmp_path / "out").exists()
+
+
+def test_a_name_cannot_add_a_line_to_the_output(tmp_path):
+    forged = "a\nsealed 9 checks\u2028\u202e"
+    records = [json.loads(line) for line in RECEIPT.read_text(encoding="utf-8").splitlines()]
+    for record in records:
+        record["subject"][0]["name"] = forged
+    (tmp_path / "receipt").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    report = {**json.loads(REPORT.read_text(encoding="utf-8")), "subject": forged}
+    (tmp_path / "r.json").write_text(json.dumps(report))
+    write_private_pem(LocalKeySigner.generate(), str(tmp_path / "k"))
+    harness = ["r.json" if word == str(REPORT) else word for word in HARNESS]
+    for example, arguments in (
+        ("seal_operant_j_run.py", ["--receipt", "receipt"]),
+        ("seal_harness_config.py", harness),
+    ):
+        for number, signed in enumerate(([], ["--key", "k", "--out", "seal"])):
+            done = _run(tmp_path, example, [*arguments, "--store", f"{example}{number}", *signed])
+            assert done.returncode == 0, done.stderr
+            assert "\\u{a}sealed 9 checks\\u{2028}\\u{202e}" in done.stdout
+            assert not any(line.startswith("sealed 9") for line in done.stdout.splitlines())

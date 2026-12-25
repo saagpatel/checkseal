@@ -16,6 +16,7 @@ record, an ``enforced_proof`` pointer, another evidence kind or grade, or a chec
 human or a guard is the wrong lane and must not ride out under a judge-run seal. A receipt
 covers one judge in one run, and each check once. A sealed judge sitting is therefore tamper-evident and
 attributable without re-running it, while claiming exactly the enforcement it has -- none.
+A receipt does not say how many rows it had, so one that lost rows cannot be recognized.
 """
 
 from __future__ import annotations
@@ -205,6 +206,7 @@ def _require_one_run(
             raise VCRError(f"{ctx}: runtime.env_digest is not the digest of the judge in subject")
         for field, value, expected in (
             ("runtime.runner", runtime["runner"], records[0]["predicate"]["runtime"]["runner"]),
+            ("runtime.ran_at", entry.runtime.ran_at, entries[0].runtime.ran_at),
             ("check.version", entry.check.version, first.version),
             ("check.config_ref", entry.check.config_ref, first.config_ref),
         ):
@@ -257,7 +259,7 @@ def ingest_operant_j_receipt(
     altering the receipt breaks the subject digest at verify time. ``name`` defaults to
     the judge identity recorded in the receipt. It may only differ, and must be given, when
     that has no usable name. Raises VCRError when the records are not all about one judge,
-    do not all come from one run (runner, check version, config_ref), or repeat a check id.
+    do not all come from one run (runner, ran_at, check version, config_ref), or repeat a check id.
     """
     # One read for both, so the digest always belongs to the results that are sealed,
     # even when something writes to the file meanwhile.

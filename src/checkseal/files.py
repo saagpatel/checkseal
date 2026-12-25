@@ -2,7 +2,8 @@
 
 ``check_outputs`` runs once per command, before anything is written or signed: no output may
 be a file the command also reads or writes, and each must be writable. ``write_atomic`` then
-writes a file as a whole or not at all, and ``append_whole`` adds to one in the same way.
+writes a file as a whole or not at all, and ``append_whole`` adds to one in the same way;
+``read_whole`` is its counterpart.
 ``write_after`` is for content that must not get lost once it is made.
 """
 
@@ -13,26 +14,41 @@ import os
 import stat
 import sys
 import tempfile
+import time
 import unicodedata
-from collections.abc import Callable, Mapping
-from typing import IO
-
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None  # type: ignore[assignment]
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
+from importlib import import_module
+from typing import IO, Any
 
 
-def check_outputs(outputs: Mapping[str, str | None], inputs: Mapping[str, str | None]) -> None:
+def _module(name: str) -> Any:
+    try:
+        return import_module(name)
+    except ImportError:
+        return None
+
+
+fcntl = _module("fcntl")  # everywhere but on Windows
+msvcrt = _module("msvcrt")  # only on Windows
+
+_WAIT, _ATTEMPTS = 30, 10  # seconds for the lock; tries to open a store that is being replaced
+_LOCK_BYTE = 0x7FFFFFFE  # msvcrt takes no higher place
+
+
+def check_outputs(
+    outputs: Mapping[str, str | None], inputs: Mapping[str, str | None], *, grows: Collection[str] = ()
+) -> None:
     """Raise OSError or ValueError unless every output is a writable file of its own.
 
     Both map an option name, for the message, to its path; None means the option was not given.
-    An input may be a folder; then no output may lie inside it, or be a file in it under
+    `grows` names the outputs that are not replaced but written on, so the file itself has to
+    let us. An input may be a folder; then no output may lie inside it, or be a file in it under
     another name (a hard link).
     """
     given = [(option, path) for option, path in outputs.items() if path is not None]
     for option, path in given:
-        _check_writable(option, path)
+        _check_writable(option, path, grows=option in grows)
     others = [(option, path) for option, path in inputs.items() if path]
     for index, (option, path) in enumerate(given):
         for other, other_path in given[index + 1 :] + others:
@@ -42,7 +58,7 @@ def check_outputs(outputs: Mapping[str, str | None], inputs: Mapping[str, str | 
                 raise ValueError(f"{option} lies inside the folder given with {other}: {path!r}")
 
 
-def _check_writable(option: str, path: str) -> None:
+def _check_writable(option: str, path: str, *, grows: bool) -> None:
     separators = tuple(s for s in (os.sep, os.altsep) if s)
     if not path or path.endswith(separators):
         raise ValueError(f"{option} must name a file, not {path!r}")
@@ -51,6 +67,12 @@ def _check_writable(option: str, path: str) -> None:
     folder = _folder(path)
     if not os.path.isdir(folder):
         raise FileNotFoundError(errno.ENOENT, f"the folder for {option} does not exist", folder)
+    if grows:
+        _refuse_special(option, path)
+        if os.path.exists(path):
+            os.close(os.open(path, os.O_WRONLY | os.O_APPEND))
+        elif not os.access(os.path.dirname(os.path.realpath(path)), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, f"{option} cannot be created in its folder", path)
     try:
         linked = stat.S_ISLNK(os.lstat(path).st_mode)  # also refuses a name that is too long
     except FileNotFoundError:
@@ -149,18 +171,18 @@ def write_after(path: str, make: Callable[[], bytes]) -> None:
     try:
         _write_and_sync(fd, data)
     except BaseException:
-        _remove(temporary)
         text = data.decode("utf-8", errors="replace").rstrip("\n")
-        print(
+        # First print, then tidy up: on a disk that has just gone, that fails as well.
+        _say(
             f"checkseal: could not write {path}; this is the signed seal, save the text between the lines:\n"
-            f"-----BEGIN CHECKSEAL SEAL-----\n{text}\n-----END CHECKSEAL SEAL-----",
-            file=sys.stderr,
+            f"-----BEGIN CHECKSEAL SEAL-----\n{text}\n-----END CHECKSEAL SEAL-----"
         )
+        _remove(temporary)
         raise
     try:
         os.replace(temporary, path)
     except BaseException:
-        print(f"checkseal: could not write {path}; the signed seal is in {temporary}", file=sys.stderr)
+        _say(f"checkseal: could not write {path}; the signed seal is in {temporary}")
         raise
 
 
@@ -173,41 +195,76 @@ def _write_and_sync(fd: int, data: bytes) -> None:
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
         fh.flush()
+        _sync(fh)
+
+
+def _sync(fh: IO[bytes]) -> None:
+    """Make sure that it is on the disk, unless this kind of disk cannot say so."""
+    try:
         os.fsync(fh.fileno())
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
+            raise
 
 
 def _remove(path: str) -> None:
+    """Tidy up. A file that cannot be removed must not hide what went wrong before."""
     try:
         os.unlink(path)
-    except FileNotFoundError:
+    except OSError:
         pass
 
 
-def append_whole(path: str, make: Callable[[], bytes]) -> None:
+def _say(text: str) -> None:
+    """Print what must not get lost: on standard error or, if that fails, on standard output."""
+    for stream in (sys.stderr, sys.stdout):
+        try:
+            print(text, file=stream, flush=True)
+            return
+        except (OSError, ValueError):  # closed, full, or a character it cannot show
+            text = text.encode("ascii", errors="backslashreplace").decode("ascii")
+
+
+def read_whole(path: str) -> bytes:
+    """The content of a store, never with half of what `append_whole` is just adding.
+
+    Also reads what cannot be locked: a pipe, or a file on a disk without locks.
+    """
+    with _opened(path, "rb") as (fh, _locked):
+        return fh.read()
+
+
+def append_whole(path: str, make: Callable[[bytes], bytes]) -> None:
     """Append complete lines, without touching what others append meanwhile.
 
-    The file is locked where the system can do that. `make` runs under the lock and returns
-    the lines, so what it reads from the file is still true when they are written. After a
-    failure our own bytes are cut off again, so it is all or none. Without a lock they stay,
-    because cutting could take another writer's lines, and the error names the incomplete one.
-    The file is never removed.
+    `make` gets the content and returns the lines. Both happen under one lock, so what it
+    finds there is still true when they are written. After a failure our own bytes are cut
+    off again, so it is all or none. Without a lock they stay, because cutting could take
+    another writer's lines, and the error names the incomplete one; and as two writers can
+    then use the same place, the lines are read back. The file is never removed.
     """
     _refuse_special("the store", path)
-    with open(path, "ab+", buffering=0) as fh:
-        locked = _lock(fh)
-        data = make()
-        size = fh.seek(0, os.SEEK_END)
+    with _opened(path, "ab+") as (fh, locked):
+        before = fh.read()
+        data = make(before)
+        if not data:
+            return
         # An editor may have dropped the last line end; two records on one line are unreadable.
-        if data and size > 0:
-            fh.seek(-1, os.SEEK_END)
-            if fh.read(1) != b"\n":
-                data = b"\n" + data
+        if before and not before.endswith(b"\n"):
+            data = b"\n" + data
         written = 0
         try:
             while written < len(data):
                 written += _write(fh, data[written:])
+            _sync(fh)
+            if not _is_at(fh, path):
+                raise OSError("the store was replaced by another file meanwhile")
+            if not locked:
+                fh.seek(-len(data), os.SEEK_CUR)
+                if fh.read(len(data)) != data:
+                    raise OSError("another program wrote to the same place")
         except BaseException as exc:
-            _cut_back(fh, path, size, data[:written], exc, locked=locked)
+            _cut_back(fh, path, before, data, written, exc, locked=locked)
             raise
 
 
@@ -215,32 +272,93 @@ def _write(fh: IO[bytes], data: bytes) -> int:
     return fh.write(data)
 
 
-def _lock(fh: IO[bytes]) -> bool:
-    """Wait for other writers. Released on closing. False without locks (Windows, some network disks)."""
-    if fcntl is None:
-        return False
+@contextmanager
+def _opened(path: str, mode: str) -> Iterator[tuple[IO[bytes], bool]]:
+    """The one way to a store: open it, lock it, and make sure that it still is the file at
+    `path`, because one that was replaced during the wait gets no more readers.
+
+    Gives the file, at its start, and whether it is locked: against everyone for "ab+", only
+    against writers for "rb".
+    """
+    writing = mode != "rb"
+    for attempt in range(_ATTEMPTS):
+        with open(path, mode, buffering=0) as fh:
+            regular = stat.S_ISREG(os.fstat(fh.fileno()).st_mode)
+            locked = regular and _lock(fh, path, writing=writing)
+            try:
+                # Reading may go on without this: /dev/stdin never looks like the file behind it.
+                if not regular or _is_at(fh, path) or (attempt == _ATTEMPTS - 1 and not writing):
+                    if writing:
+                        fh.seek(0)
+                    yield fh, locked
+                    return
+            finally:
+                if locked:
+                    _unlock(fh)
+    raise OSError(errno.EBUSY, "the store is replaced by another file again and again", path)
+
+
+def _is_at(fh: IO[bytes], path: str) -> bool:
+    if os.name == "nt":  # an open file cannot be replaced there, and the numbers may differ
+        return True
     try:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-    except OSError:
+        return os.path.samestat(os.fstat(fh.fileno()), os.stat(path))
+    except FileNotFoundError:
         return False
-    return True
+
+
+def _lock(fh: IO[bytes], path: str, *, writing: bool) -> bool:
+    """Wait for others, but not for ever. False where the system or the disk has no locks."""
+    end = time.monotonic() + _WAIT
+    while fcntl is not None or msvcrt is not None:
+        try:
+            if fcntl is not None:
+                fcntl.flock(fh, (fcntl.LOCK_EX if writing else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            else:
+                _windows_lock(fh, msvcrt.LK_NBLCK)
+            return True
+        except OSError as exc:
+            busy = (errno.EWOULDBLOCK,) if fcntl is not None else (errno.EACCES, errno.EDEADLK)
+            if exc.errno not in busy:
+                return False
+        if time.monotonic() >= end:
+            raise TimeoutError(
+                errno.ETIMEDOUT, f"another program has kept the store locked for {_WAIT} seconds", path
+            )
+        time.sleep(0.01)
+    return False
+
+
+def _unlock(fh: IO[bytes]) -> None:
+    try:
+        fcntl.flock(fh, fcntl.LOCK_UN) if fcntl is not None else _windows_lock(fh, msvcrt.LK_UNLCK)
+    except OSError:
+        pass  # closing the file does it as well
+
+
+def _windows_lock(fh: IO[bytes], how: int) -> None:
+    """Windows keeps others from reading a locked byte, so this takes one far behind the content."""
+    fh.seek(_LOCK_BYTE)
+    try:
+        msvcrt.locking(fh.fileno(), how, 1)
+    finally:
+        fh.seek(0)
 
 
 def _cut_back(
-    fh: IO[bytes], path: str, size: int, ours: bytes, cause: BaseException, *, locked: bool
+    fh: IO[bytes], path: str, before: bytes, data: bytes, written: int, cause: BaseException, *, locked: bool
 ) -> None:
-    if not ours:
-        return
-    line = "the last line"
+    size, line = len(before), "the last line"
     try:
-        end = fh.seek(0, os.SEEK_END)
+        # The file knows best: an interrupt can come after a write, but before it is counted.
         fh.seek(size)
-        added = fh.read(end - size)
-        if locked and added.endswith(ours):  # a writer that ignores the lock may have added more
-            fh.truncate(end - len(ours))
+        added = fh.read()
+        ours = added if data.startswith(added) else data[:written]
+        if not ours:
             return
-        fh.seek(0)
-        before = fh.read(size)
+        if locked and added.endswith(ours):  # a writer that ignores the lock may have added more
+            fh.truncate(size + len(added) - len(ours))
+            return
         half = added.rfind(ours) + len(ours) - 1  # the last byte we wrote
         line = f"line {(before + added[: max(half, 0)]).count(b'\n') + 1}"
     except OSError:

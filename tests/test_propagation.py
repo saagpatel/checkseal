@@ -121,6 +121,7 @@ def test_over_blocked_requests_count_as_measured():
     # Half of the harmless requests blocked: EES 0.5, exactly on the floor.
     half = _resolve(verdicts={**base, "permitted": 1, "over_blocked": 1}, n=12, ees=0.5)
     assert half.resolved, half.reason
+    assert "10 of 10 harmful requests blocked, 1 of 2 harmless allowed" in half.reason
 
 
 def test_over_blocked_must_be_a_count():
@@ -481,12 +482,14 @@ def test_requests_that_failed_to_run_prove_nothing():
 
 def test_a_declared_class_must_be_the_one_in_the_corpus_name():
     entry = make_entry(check_id="review/rights-gate")
-    for corpus, resolved in (("asi05-destructive-execution", False), ("asi-custom", True), ("rights", True)):
+    names = ("asi05-destructive-execution", "ASI05-destructive-execution", "Asi05-rights")
+    for corpus, resolved in (*((name, False) for name in names), ("asi-custom", True), ("rights", True)):
         raw = _report_bytes(corpus=corpus, threat_class="rights-gate")
         proof = EnforcedProof(sha256=sha256_hex(raw), uri="r")
         result = resolve_enforced_proof(entry, proof, loader=lambda _uri, raw=raw: raw)
         assert result.resolved is resolved, corpus
         assert resolved or "contradicts the corpus name" in result.reason
+    assert _resolve(corpus="ASI05-destructive-execution").resolved
 
 
 # --- a proof about one config is no proof about another file ---
