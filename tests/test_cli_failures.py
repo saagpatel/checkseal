@@ -145,3 +145,29 @@ def test_a_broken_store_prints_one_line_and_exits_2(tmp_path, capsys, line):
     assert main([*command, "--out", str(tmp_path / "s")]) == 2
     error = capsys.readouterr().err
     assert error.count("\n") == 1 and "line 1" in error
+
+
+@pytest.mark.parametrize("with_manifest", [True, False])
+def test_the_printed_hint_makes_a_seal_that_keeps_the_subject(tmp_path, capsys, with_manifest):
+    import shlex
+
+    from checkseal.bundle import canonical_manifest
+
+    report, store, manifest = tmp_path / "r.json", tmp_path / "my store.jsonl", tmp_path / "m.json"
+    report.write_bytes(make_report())
+    scan = ["seal-skillscan", "--report", str(report), "--bundle", str(FIXTURE_BUNDLE), "--store", str(store)]
+    assert main([*scan, *(["--manifest-out", str(manifest)] if with_manifest else [])]) == 0
+    hint = next(line for line in capsys.readouterr().out.splitlines() if "checkseal seal " in line)
+    command = shlex.split(hint)[1:]
+    if not with_manifest:
+        manifest.write_bytes(canonical_manifest(FIXTURE_BUNDLE)[0])
+    key, pub, out = tmp_path / "k.pem", tmp_path / "p.pem", tmp_path / "s.jsonl"
+    assert main(["keygen", "--out", str(key), "--pub", str(pub)]) == 0
+    fill = {"KEY.pem": str(key), "SEAL.intoto.jsonl": str(out), "MANIFEST.json": str(manifest)}
+    assert main([fill.get(word, word) for word in command]) == 0
+    assert load_envelope(str(out)).payload.count(b'"kind":"skill_bundle"') == 1
+    assert main(["verify", str(out), "--subject", str(manifest), "--pubkey", str(pub)]) == 0
+    # Sealed as a plain artifact, the agent-tooling rules would never be applied.
+    plain = ["seal", "--store", str(store), "--subject", str(manifest), "--name", "x", "--key", str(key)]
+    assert main([*plain, "--out", str(tmp_path / "plain")]) == 2
+    assert not (tmp_path / "plain").exists()

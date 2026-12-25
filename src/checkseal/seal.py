@@ -22,11 +22,31 @@ from .store import SealStore
 
 
 def assemble(store: SealStore, subject: Subject) -> Predicate:
-    """Collect every stored check for a subject into one predicate."""
+    """Collect every stored check for a subject into one predicate.
+
+    Kind and media type must be the stored ones: they select the rules that apply, so a
+    skill bundle sealed as a plain artifact would escape the agent-tooling profile. The
+    name is only a label and may differ.
+    """
     entries = store.read_for_subject(subject.digest)
     if not entries:
         raise VCRError(f"no stored check-results for subject digest {subject.digest[:12]}...")
+    for row in store.read():
+        stored = row.result().subject
+        if stored.digest == subject.digest and (stored.kind, stored.media_type) != (
+            subject.kind,
+            subject.media_type,
+        ):
+            raise VCRError(
+                f"the checks were stored for {_kind_and_type(stored)}, "
+                f"but the seal is asked for {_kind_and_type(subject)}"
+            )
     return Predicate(subject=subject, checks=entries)
+
+
+def _kind_and_type(subject: Subject) -> str:
+    media_type = "no media type" if subject.media_type is None else f"media type {subject.media_type!r}"
+    return f"kind {subject.kind!r} with {media_type}"
 
 
 @dataclass(frozen=True)

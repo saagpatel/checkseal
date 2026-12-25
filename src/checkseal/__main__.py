@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import sys
 import tempfile
 from collections.abc import Callable
@@ -109,8 +110,6 @@ def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
     The check id and config_ref are passed in the environment so COMMAND can
     re-run the actual gate. There is deliberately no stub that always confirms.
     """
-    import os
-    import shlex
     import subprocess
 
     argv = shlex.split(command)
@@ -137,8 +136,6 @@ def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
 def _build_loader(proof_root: str | None) -> ReportLoader | None:
     if not proof_root:
         return None
-
-    import os
 
     from .hbresolve import ProofError
 
@@ -196,15 +193,28 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
         _write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
         done.append(f"sealed {label} -> {args.out}")
     else:
-        done.append(
-            f"stored {label} in {args.store}; "
-            "seal with 'checkseal seal' (T1) or 'checkseal seal-keyless' (public T2)"
-        )
+        done.append(f"stored {label} in {args.store}. To seal them, put in your own file names:")
+        done.append(f"  {_seal_command(args, subject, archive=seed.manifest_bytes is None)}")
+        if seed.manifest_bytes is not None and not args.manifest_out:
+            done.append(
+                "MANIFEST.json is what --manifest-out writes; run this again with it and a new --store"
+            )
+        done.append("For a public T2 seal use seal-keyless with the same options, but without --key.")
 
     for entry in seed.predicate.checks:
         store.append(CheckResult(subject, entry))
     print("\n".join(done))
     return 0
+
+
+def _seal_command(args: argparse.Namespace, subject: Subject, *, archive: bool) -> str:
+    """The complete command for the stored checks; kind and media type must match the store."""
+    subject_file = args.bundle if archive else args.manifest_out or "MANIFEST.json"
+    words = ["checkseal", "seal", "--store", args.store, "--subject", subject_file]
+    words += [f"--name={subject.name}", "--kind", subject.kind]  # "=": a name may start with a dash
+    if subject.media_type is not None:
+        words.append(f"--media-type={subject.media_type}")
+    return shlex.join([*words, "--key", "KEY.pem", "--out", "SEAL.intoto.jsonl"])
 
 
 def _cmd_seal_keyless(args: argparse.Namespace) -> int:
