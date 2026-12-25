@@ -206,3 +206,35 @@ jobs:
         with:
           packages-dir: dist/
           attestations: true
+          # PyPI may take one file and then fail. A second run must get past that one. Whether
+          # both are there with the right content is checked below.
+          skip-existing: true
+
+  confirm:
+    name: Confirm what PyPI lists
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions: {}
+    steps:
+      - name: Require exactly the two recorded files on PyPI
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd "$RUNNER_TEMP"
+          printf '%s\n' "$SUMS" | sort > recorded
+          test "$(grep -cE '^[0-9a-f]{64}  checkseal-[^/ ]+$' recorded)" -eq 2
+          # A new release can take some minutes to show up.
+          for attempt in {1..20}; do
+            sleep 30
+            if curl -fsS --proto '=https' --max-time 30 -o listed.json "https://pypi.org/pypi/checkseal/${TAG#v}/json" &&
+              jq -r '.urls[] | "\(.digests.sha256)  \(.filename)"' listed.json | sort > listed &&
+              diff recorded listed; then
+              echo "PyPI lists exactly the recorded files"
+              exit 0
+            fi
+            echo "attempt $attempt: not yet"
+          done
+          echo "::error::PyPI does not list exactly the two recorded files with the recorded hashes"
+          exit 1
