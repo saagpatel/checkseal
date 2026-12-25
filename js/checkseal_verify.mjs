@@ -10,9 +10,9 @@
 //   1. recompute the live subject digest (SubtleCrypto) and compare to the seal.
 //   2. the DSSE payload's Statement subject matches the predicate subject
 //      (no showing one subject in the envelope and another in the claim).
-//   3. the Ed25519 signature over the DSSE PAE (T1 seals, or a T2 bundle whose
-//      signing key is supplied out of band), honouring the keyid hint exactly as
-//      the Python verifier does.
+//   3. the Ed25519 signature over the DSSE PAE (T1 seals only), honouring the keyid
+//      hint exactly as the Python verifier does. A T2 Sigstore bundle has another
+//      format and an ECDSA key, so only the CLI can check it.
 //   5. render trust_floor per check, never a bare "enforced".
 //   and say whether the recorded checks passed. A genuine seal can record failures or
 //   checks that never ran, so authenticSubset alone does not mean that anything passed.
@@ -48,7 +48,7 @@ const NOT_CHECKED = [
   "step 4 enforced_proof resolution against HarnessBench",
   "step 2 Rekor inclusion proof, log time and the signer's certificate (only the signature is checked here)",
   "profile rules (E1: enforced needs grade A, or grade B with a config_ref; grade C needs operator authority; " +
-    "the agent-tooling profile)",
+    "reviewer-id only with grade C; the agent-tooling profile)",
 ];
 
 const FAILED_RESULTS = ["fail", "error", "over_blocked"];
@@ -203,6 +203,15 @@ export function parseUniqueJson(text) {
   return value;
 }
 
+// The envelope in the bytes of a .intoto.jsonl file, read as checkseal.verify.load_envelope
+// does: strict UTF-8, no byte order mark, one JSON line, only JSON whitespace around it.
+export function parseSealFile(bytes) {
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const [first, ...rest] = text.split(/\r\n|\r|\n/);
+  ensure(rest.every((line) => /^[ \t]*$/.test(line)), "the file holds more than one line");
+  return parseUniqueJson(first); // JSON.parse skips JSON whitespace and nothing else
+}
+
 // ---- envelope and Statement validation (mirrors checkseal.dsse / model / statement) ----
 
 function str(value, ctx, maxLen) {
@@ -336,8 +345,7 @@ function failedReport(subjectReason, signatureReason) {
 
 // Call parseUniqueJson on the raw DSSE line before passing its parsed object.
 // This function cannot detect duplicate keys in an object that is already parsed.
-// publicKeyRaw: 32-byte Uint8Array Ed25519 public key (T1: supplied out of band;
-// T2: extracted from the bundle's Fulcio cert by the caller). Returns the report.
+// publicKeyRaw: 32-byte Uint8Array Ed25519 public key, supplied out of band. Returns the report.
 // Untrusted input never makes it throw: every malformed or tampered envelope or
 // payload produces a failed report.
 export async function verifySeal({ envelope, artifactBytes, publicKeyRaw }) {
