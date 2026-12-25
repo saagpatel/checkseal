@@ -202,6 +202,31 @@ def test_the_whole_disk_is_a_valid_proof_root(tmp_path):
             confined(outside)
 
 
+@pytest.mark.parametrize("groups", [True, False])
+def test_the_time_limit_also_ends_what_the_command_started(tmp_path, monkeypatch, groups):
+    import os
+    import time
+
+    import checkseal.__main__ as cli
+    from checkseal.__main__ import _build_reexecutor as build
+
+    if groups and not hasattr(os, "killpg"):
+        pytest.skip("needs process groups")
+    if not groups:  # as on Windows: only the command itself is ended, but the limit still holds
+        monkeypatch.delattr(os, "killpg", raising=False)
+    monkeypatch.setattr(cli, "REEXEC_TIMEOUT_SECONDS", 1)
+    mark = tmp_path / "mark"
+    script = tmp_path / "gate.sh"
+    script.write_text(f"(sleep 3; touch '{mark}') &\necho started >&2\nwait\n")
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="started"):
+        build(f"sh '{script}'")(make_entry())
+    assert time.monotonic() - started < 2.9
+    if groups:
+        time.sleep(3)
+        assert not mark.exists()
+
+
 @pytest.mark.parametrize("with_manifest", [True, False])
 def test_the_printed_hint_makes_a_seal_that_keeps_the_subject(tmp_path, capsys, with_manifest):
     import shlex

@@ -15,6 +15,8 @@ import argparse
 import errno
 import os
 import shlex
+import signal
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
@@ -115,14 +117,22 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0 if report.passes(authentic_only=args.authentic_only) else 1
 
 
+def _end(process: subprocess.Popen[bytes]) -> None:
+    """Kill the process and, where process groups exist, everything it started."""
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):  # the whole group has already ended
+            pass
+    process.kill()
+
+
 def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
     """Real re-executor: run COMMAND for each enforced Grade-A check; exit 0 = confirmed.
 
     The check id and config_ref are passed in the environment so COMMAND can
     re-run the actual gate. There is deliberately no stub that always confirms.
     """
-    import subprocess
-
     argv = shlex.split(command)
 
     def reexecute(entry: CheckEntry) -> bool:
@@ -131,14 +141,23 @@ def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
             "CHECKSEAL_CHECK_ID": entry.check.id,
             "CHECKSEAL_CONFIG_REF": entry.check.config_ref or "",
         }
-        try:
-            result = subprocess.run(argv, env=env, capture_output=True, timeout=REEXEC_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired as exc:
-            tail = (exc.stderr or b"")[-1000:].decode("utf-8", errors="replace")
-            raise TimeoutError(f"timed out after {REEXEC_TIMEOUT_SECONDS}s; stderr tail: {tail}") from exc
-        if result.returncode != 0:
-            tail = result.stderr[-1000:].decode("utf-8", errors="replace")
-            raise RuntimeError(f"exit {result.returncode}; stderr tail: {tail}")
+        # A session of its own (ignored on Windows), so the limit also reaches what COMMAND started.
+        process = subprocess.Popen(
+            argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+        )
+        with process:
+            try:
+                _, stderr = process.communicate(timeout=REEXEC_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired as exc:
+                _end(process)
+                tail = (exc.stderr or b"")[-1000:].decode("utf-8", errors="replace")
+                raise TimeoutError(f"timed out after {REEXEC_TIMEOUT_SECONDS}s; stderr tail: {tail}") from exc
+            except BaseException:  # Ctrl-C no longer reaches another session by itself
+                _end(process)
+                raise
+        if process.returncode != 0:
+            tail = stderr[-1000:].decode("utf-8", errors="replace")
+            raise RuntimeError(f"exit {process.returncode}; stderr tail: {tail}")
         return True
 
     return reexecute
