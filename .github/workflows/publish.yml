@@ -211,8 +211,9 @@ jobs:
           SBOM: ${{ needs.build.outputs.sbom }}
           SBOM_SHA256: ${{ needs.build.outputs.sbom_sha256 }}
         run: |
-          test -n "$SBOM" && test -n "$SBOM_SHA256"
-          echo "$SBOM_SHA256  supply-chain/$SBOM" | sha256sum --check --strict
+          test -n "$SBOM"
+          test -n "$SBOM_SHA256"
+          test "$(sha256sum < "supply-chain/$SBOM" | cut -d ' ' -f 1)" = "$SBOM_SHA256"
 
       - name: Attest SLSA build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
