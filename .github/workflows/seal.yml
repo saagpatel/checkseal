@@ -104,13 +104,14 @@ jobs:
             media=("--media-type=$CS_MEDIA_TYPE")
           fi
           name="$(python -I .github/stored_name.py "$CS_STORE" "$CS_SUBJECT" "$CS_NAME")"
+          mkdir signed  # for the seal alone: if a later step fails, all of it is uploaded
           python -I -m checkseal seal-keyless \
             --store "$CS_STORE" \
             --subject "$CS_SUBJECT" \
             "--name=$name" \
             --kind "$CS_KIND" \
             "${media[@]}" \
-            --out seal.unverified.sigstore.json
+            --out signed/seal.unverified.sigstore.json
       # --authentic-only: a genuine seal that records a failed check must still be delivered.
       # Signature, identity, subject digest and every enforced proof are checked all the same.
       # A proof is looked up only in the folder named by whoever starts the run, never in one
@@ -131,13 +132,13 @@ jobs:
             esac
             proof=(--proof-root "$root")
           fi
-          python -I -m checkseal verify-keyless seal.unverified.sigstore.json \
+          python -I -m checkseal verify-keyless signed/seal.unverified.sigstore.json \
             --subject "$CS_SUBJECT" \
             --identity "$CS_IDENTITY" \
             --issuer "https://token.actions.githubusercontent.com" \
             --authentic-only \
             "${proof[@]}"
-          mv -- seal.unverified.sigstore.json seal.sigstore.json  # the plain name means: checked
+          mv -- signed/seal.unverified.sigstore.json seal.sigstore.json  # the plain name means: checked
       - name: Upload the seal
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -149,10 +150,11 @@ jobs:
       # not pass or could not run (Sigstore out of reach), keep it, but only as unverified. If only the
       # upload above failed, try once more; a new name, because the first may be taken. The job still fails.
       - name: Keep a signed seal that was not uploaded
-        if: ${{ always() && steps.upload.outcome != 'success' && hashFiles('seal.unverified.sigstore.json', 'seal.sigstore.json') != '' }}
+        if: ${{ always() && steps.upload.outcome != 'success' && hashFiles('signed/**', 'seal.sigstore.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          include-hidden-files: true  # a seal that never got its name is there in one
           name: ${{ steps.verify.outcome == 'success' && 'checkseal-t2-seal-second-upload' || 'checkseal-t2-seal-unverified' }}
           path: |
-            seal.unverified.sigstore.json
+            signed/
             seal.sigstore.json
