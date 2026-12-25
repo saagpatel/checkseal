@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from typing import IO, TextIO, cast
 
 from .digest import sha256_file
-from .files import check_outputs, undisturbed, write_after, write_atomic, written_together
+from .files import check_outputs, remove_made, undisturbed, write_after, write_atomic, written_together
 from .hbresolve import ReportLoader, confined_report_loader
 from .model import CheckEntry, Predicate, Subject, SubjectKind, one_line
 from .seal import assemble, sign_local
@@ -61,12 +61,12 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
         raise FileExistsError(errno.EEXIST, "not overwriting an existing file", args.pub)
     signer = LocalKeySigner.generate()
     with undisturbed(*places.values()):
-        write_private_pem(signer, args.out)
+        made = write_private_pem(signer, args.out)
         if args.pub is not None:
             try:
                 write_public_pem(signer, args.pub)
             except BaseException:
-                os.unlink(args.out)  # brand new and unused; left behind it would block a second try
+                remove_made(args.out, made)  # brand new and unused; left behind it would block a second try
                 raise
     _say_done(f"wrote T1 private key {args.out} (keyid {signer.keyid})")
     return 0

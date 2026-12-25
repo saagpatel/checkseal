@@ -56,6 +56,8 @@ class Place(str):
 def place_of(path: str) -> Place:
     """Whatever writes asks this once and then uses only the answer. For a place that was checked it
     raises if a link has taken the folder's place."""
+    if _DESCRIPTOR.fullmatch(os.fsdecode(path)):
+        return Place(path)
     folder = os.path.realpath(_folder(path), strict=True)
     if isinstance(path, Place) and folder != _folder(path):
         raise OSError(errno.EBUSY, "its folder was replaced after it was checked; run this again", path)
@@ -282,6 +284,13 @@ def _write_and_sync(fd: int, data: bytes) -> None:
         _sync(fh)
 
 
+def remove_made(path: str, made: os.stat_result) -> None:
+    """Remove a file of this run, but never another one that is at its path now."""
+    if _is_ours(path, made):
+        return os.unlink(path)
+    _say(f"checkseal: {path} was not removed; the file just made may be in the folder that was there before")
+
+
 def _sync(fh: IO[bytes]) -> None:
     """Make sure that it is on the disk, unless this kind of disk cannot say so."""
     try:
@@ -371,6 +380,7 @@ def _opened(path: str, mode: str) -> Iterator[tuple[IO[bytes], bool]]:
     """
     writing = mode != "rb"
     for _attempt in range(_ATTEMPTS):
+        place_of(path)
         with open(path, mode, buffering=0) as fh:
             regular = stat.S_ISREG(os.fstat(fh.fileno()).st_mode)
             # An open file is the caller's: locking and unlocking it here could end the caller's lock.
@@ -387,12 +397,13 @@ def _opened(path: str, mode: str) -> Iterator[tuple[IO[bytes], bool]]:
     raise OSError(errno.EBUSY, "the store is replaced by another file again and again", path)
 
 
-def _is_at(fh: IO[bytes], path: str) -> bool:
+def _is_at(fh: Any, path: str) -> bool:
+    place_of(path)
     # On Windows a file that Python has open cannot be replaced, and the numbers may differ.
     if os.name == "nt" or _DESCRIPTOR.fullmatch(path):
         return True
     try:
-        return os.path.samestat(os.fstat(fh.fileno()), os.stat(path))
+        return os.path.samestat(os.fstat(fh if isinstance(fh, int) else fh.fileno()), os.stat(path))
     except FileNotFoundError:
         return False
 
@@ -522,6 +533,10 @@ def _folders_locked(folders: Collection[str]) -> Iterator[bool]:
                 os.close(fd)
         for _place, (fd, folder) in sorted(opened.items()):
             locked = _lock(fd, folder, writing=True, what="the output folder") and locked
+        for folder in folders:
+            place = place_of(Place(os.path.join(folder, "")))  # also one that could not be opened
+            if any(name == folder and not _is_at(fd, place) for fd, name in opened.values()):
+                raise OSError(errno.EBUSY, "the output folder was replaced during the wait", folder)
         yield locked
     finally:
         for fd, _folder_name in opened.values():
@@ -533,9 +548,8 @@ def _folders_locked(folders: Collection[str]) -> Iterator[bool]:
 def _is_ours(path: str, made: os.stat_result | None, content: bytes | None = None) -> bool:
     """Whether the file at `path` is the one we made or, if `content` is given, holds the same."""
     try:
-        return (made is not None and os.path.samestat(os.lstat(path), made)) or Path(
-            path
-        ).read_bytes() == content
+        same = made is not None and os.path.samestat(os.lstat(path), made)
+        return same or (content is not None and Path(path).read_bytes() == content)
     except OSError:
         return False
 
@@ -576,6 +590,7 @@ def _put_back(
     """Undo our own replacement, if it happened. Someone else's newer file stays. In doubt the old one
     is kept and named."""
     try:
+        place_of(path)
         there = Path(path).read_bytes()
         same = os.path.samestat(os.lstat(path), made)  # not on every disk does a file keep its number
     except OSError:
