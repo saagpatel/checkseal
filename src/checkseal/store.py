@@ -21,6 +21,7 @@ real fleet. Both satisfy ``SealStore``.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from collections.abc import Iterable
@@ -28,7 +29,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from .digest import canonical_bytes
-from .files import append_whole
+from .files import append_whole, read_whole
 from .json_utils import loads_unique_json
 from .model import Authority, CheckEntry, Subject, VCRError, _require
 
@@ -171,8 +172,8 @@ class JsonlSealStore(SealStore):
         payloads = [readable_payload(result) for result in results]  # before the file is touched
         ids: list[int] = []
 
-        def lines() -> bytes:
-            rows = self.read()
+        def lines(content: bytes) -> bytes:
+            rows = [row for _where, row in self._parsed(content)]
             known = {row.payload for row in rows} if only_new else set()
             next_id = rows[-1].id + 1 if rows else 1
             out = b""
@@ -188,16 +189,18 @@ class JsonlSealStore(SealStore):
         return ids
 
     def _numbered(self) -> list[tuple[str, T0Record]]:
-        """Every row, with the place to name in an error."""
-        rows: list[tuple[str, T0Record]] = []
         try:
-            with open(self._path, encoding="utf-8") as fh:
-                for number, line in enumerate(fh, 1):
-                    if line.strip():
-                        where = f"{self._path} line {number}"
-                        rows.append((where, _read_row(line, where)))
+            return self._parsed(read_whole(self._path))
         except FileNotFoundError:
             return []
+
+    def _parsed(self, content: bytes) -> list[tuple[str, T0Record]]:
+        """Every row, with the place to name in an error."""
+        rows: list[tuple[str, T0Record]] = []
+        for number, line in enumerate(io.TextIOWrapper(io.BytesIO(content), encoding="utf-8"), 1):
+            if line.strip():
+                where = f"{self._path} line {number}"
+                rows.append((where, _read_row(line, where)))
         return rows
 
     def read(self) -> list[T0Record]:

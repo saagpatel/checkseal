@@ -220,6 +220,7 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
     check_outputs(
         {"--out": args.out, "--manifest-out": args.manifest_out, "--store": args.store},
         {"--report": args.report, "--bundle": args.bundle, "--key": args.key},
+        grows=("--store",),
     )
 
     with open(args.report, "rb") as fh:
