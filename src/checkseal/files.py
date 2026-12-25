@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -364,3 +365,58 @@ def _cut_back(
     except OSError:
         pass
     raise OSError(f"{path}: {line} may be incomplete, because writing failed: {cause}") from cause
+
+
+@contextmanager
+def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
+    """Write several files, all or none. The block runs when their content is safely on the disk,
+    but before any of them takes its name, and an error in it leaves everything as it was.
+
+    Old files stay beside the new ones until all are in place, and are put back on a failure.
+    """
+    ready: dict[str, str] = {}
+    old: dict[str, str | None] = {}
+    try:
+        for path, data in files.items():
+            fd, ready[path] = _temporary_beside(path)
+            _write_and_sync(fd, data)
+        yield
+        for path, temporary in ready.items():
+            old[path] = _kept(path, f"{temporary}.old")
+            os.replace(temporary, path)
+    except BaseException:
+        for path, kept in old.items():
+            _put_back(path, kept, ready[path])
+        raise
+    finally:
+        for temporary in ready.values():
+            _remove(temporary)
+    for kept in old.values():
+        if kept is not None:
+            _remove(kept)
+
+
+def _kept(path: str, name: str) -> str | None:
+    """A second name for the file at `path`, or a copy where there are no hard links."""
+    if not os.path.lexists(path):
+        return None
+    try:
+        os.link(path, name, follow_symlinks=False)
+    except (OSError, NotImplementedError):
+        try:
+            shutil.copy2(path, name, follow_symlinks=False)
+        except BaseException:
+            _remove(name)
+            raise
+    return name
+
+
+def _put_back(path: str, kept: str | None, temporary: str) -> None:
+    if os.path.lexists(temporary):  # it never took the name
+        if kept is not None:
+            _remove(kept)
+        return
+    try:
+        os.unlink(path) if kept is None else os.replace(kept, path)
+    except OSError:
+        _say(f"checkseal: {path} is new, but the rest failed" + (f"; the old one is {kept}" if kept else ""))

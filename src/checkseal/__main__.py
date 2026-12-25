@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from typing import IO, TextIO, cast
 
 from .digest import sha256_file
-from .files import check_outputs, write_after, write_atomic
+from .files import check_outputs, write_after, write_atomic, written_together
 from .hbresolve import ReportLoader, confined_report_loader
 from .model import CheckEntry, Predicate, Subject, SubjectKind, one_line
 from .seal import assemble, sign_local
@@ -260,13 +260,12 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
     for result in results:
         readable_payload(result)  # what the store would refuse stops here, before anything is written
 
-    # Sign and write first and store last: the store only grows, so after a failure
-    # a second try would otherwise add the same checks again.
+    outputs = {}
     if seed.manifest_bytes is not None and args.manifest_out is not None:
-        write_atomic(args.manifest_out, seed.manifest_bytes)
+        outputs[args.manifest_out] = seed.manifest_bytes
         done.append(f"wrote canonical bundle manifest -> {args.manifest_out} (this file IS the subject)")
     if seal is not None:
-        write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
+        outputs[args.out] = (seal.to_intoto_jsonl() + "\n").encode("utf-8")
         done.append(f"sealed {label} -> {args.out}")
     else:
         done.append(f"stored {label} in {args.store}. To seal them, put in your own file names:")
@@ -277,7 +276,10 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
             )
         done.append("For a public T2 seal use seal-keyless with the same options, but without --key.")
 
-    new = store.append_new(results)
+    # Both outputs or none, and the store before them, so there is never a seal without its
+    # stored checks. If only the outputs fail, the next run finds the checks and adds none twice.
+    with written_together(outputs):
+        new = store.append_new(results)
     if new < n:
         done.append(f"{n - new} of {n} were already in the store and were not stored again")
     _say_done(*done)
