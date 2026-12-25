@@ -559,7 +559,7 @@ def _second(path: str, name: str) -> None:
     except (OSError, NotImplementedError):  # if the name is taken, the next one says so as well
         if os.path.islink(path):
             return os.symlink(os.readlink(path), name)
-    with open(path, "rb") as old, open(name, "xb", opener=lambda *a: os.open(*a, 0o600)) as new:
+    with open(path, "rb") as old, open(name, "xb", opener=lambda n, how: os.open(n, how, 0o600)) as new:
         try:
             shutil.copyfileobj(old, new)
             new.flush()
