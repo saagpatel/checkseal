@@ -49,7 +49,11 @@ def test_nothing_a_finished_command_left_running_survives(tmp_path, code):
 
 
 CALLER = """
-import sys
+import signal, sys
+# A parent in the background may have left these ignored.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 sys.path.insert(0, sys.argv[2])
 from checkseal.__main__ import _build_reexecutor as build
 from conftest import make_entry
