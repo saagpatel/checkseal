@@ -61,9 +61,10 @@ jobs:
             --name "$NAME" \
             --kind artifact \
             --media-type application/x-operant-j-vcr+jsonl \
-            --out operant-j.sigstore.json
+            --out operant-j.unverified.sigstore.json
 
       - name: Self-verify the bundle (full Verifier Contract)
+        id: verify
         env:
           # The Fulcio SAN for a GitHub Actions workflow is the workflow ref.
           EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-operant-j.yml@${{ github.ref }}
@@ -72,14 +73,25 @@ jobs:
         # failing verdict must NOT fail the seal. We gate on authenticity (signature +
         # subject digest + Rekor freshness + trusted entries), not on the judge's score.
         run: |
-          python -I -m checkseal verify-keyless operant-j.sigstore.json \
+          python -I -m checkseal verify-keyless operant-j.unverified.sigstore.json \
             --subject "$RECEIPT" \
             --identity "$EXPECTED_IDENTITY" \
             --issuer "$EXPECTED_ISSUER" \
             --authentic-only
+          mv -- operant-j.unverified.sigstore.json operant-j.sigstore.json  # the plain name means: checked
 
       - name: Upload the T2 seal
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          if-no-files-found: error
           name: operant-j-t2-seal
           path: operant-j.sigstore.json
+
+      # Signing has already left its public log entry. If the check did not pass or could not run
+      # (Sigstore out of reach), keep the file, but only as unverified. The job still fails.
+      - name: Keep a signed seal that was not verified
+        if: ${{ always() && steps.verify.outcome != 'success' && hashFiles('operant-j.unverified.sigstore.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: operant-j-t2-seal-unverified
+          path: operant-j.unverified.sigstore.json

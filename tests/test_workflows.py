@@ -26,6 +26,7 @@ from conftest import make_entry, make_subject, write_hb_report
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 EXAMPLES = WORKFLOWS.parents[1] / "examples"
 BODY = b"the artifact"
+ALL = ["seal.yml", "seal-harness-config.yml", "seal-operant-j.yml", "seal-skillscan.yml"]
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 
@@ -51,6 +52,7 @@ def _run(script: str, repo: Path, **env: str) -> tuple[int, list[str] | None, st
     fake.write_text(f"#!/bin/sh\nprintf '%s\\0' \"$@\" > {shlex.quote(str(seen))}\n")
     fake.chmod(0o755)
     full = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GITHUB_WORKSPACE": str(repo), **env}
+    (repo / "seal.unverified.sigstore.json").touch()  # what the signing step leaves
     done = subprocess.run(
         ["bash", "-e", "-c", script], cwd=repo, env=full, capture_output=True, text=True, timeout=60
     )
@@ -114,7 +116,6 @@ def _verify(repo: Path, monkeypatch, entry, *, proof_root: str = "", signed_body
     payload = statement_bytes(Predicate(subject=make_subject(signed_body), checks=[entry]))
     identity = Identity(tier=SigningTier.T2, subject="me", issuer="i", attested_authority=True)
     monkeypatch.setattr("checkseal.sign.keyless.verify_bundle_keyless", lambda *_a, **_k: (payload, identity))
-    (repo / "seal.sigstore.json").write_text("{}")
     code, arguments, output = _run(
         _script("seal.yml", "checkseal verify-keyless"),
         repo,
@@ -124,6 +125,7 @@ def _verify(repo: Path, monkeypatch, entry, *, proof_root: str = "", signed_body
     )
     assert code == 0, output
     assert arguments is not None and arguments[:3] == ["-I", "-m", "checkseal"]
+    (repo / "seal.unverified.sigstore.json").write_text("{}")
     monkeypatch.chdir(repo)
     return main(arguments[3:])
 
@@ -312,13 +314,85 @@ def test_workflows_that_seal_recorded_results_gate_on_authenticity_only(workflow
     assert "--authentic-only" in text
 
 
+def _steps(workflow: str) -> list[str]:
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    return re.split(r"^      - ", text, flags=re.MULTILINE)[1:]
+
+
+def _uploads(workflow: str, verify: str, present: set[str]) -> dict[str, list[str]]:
+    """What the upload steps send, as {artifact name: paths}.
+
+    `verify` is the outcome of the check after signing, `present` the seal files in the workspace.
+    """
+    done: dict[str, list[str]] = {}
+    for step in _steps(workflow):
+        if "actions/upload-artifact@" not in step:
+            continue
+        condition = re.search(r"^        if: (.+)$", step, flags=re.MULTILINE)
+        if condition is None:
+            runs = verify == "success"  # GitHub's default: only when every step before succeeded
+        else:
+            wanted = r"always\(\) && steps\.verify\.outcome != 'success' && hashFiles\('(\S+)'\) != ''"
+            file = re.fullmatch(rf"\$\{{\{{ {wanted} \}}\}}", condition[1])
+            assert file is not None, condition[1]
+            runs = verify != "success" and file[1] in present
+        if runs:
+            name = re.search(r"^          name: (\S+)$", step, flags=re.MULTILINE)
+            assert name is not None
+            done[name[1]] = step.split("          path:")[1].split("      #")[0].replace("|", "").split()
+    return done
+
+
+@pytest.mark.parametrize("workflow", ALL)
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_a_signed_seal_is_always_uploaded_but_unverified_only_under_that_name(tmp_path, workflow, code):
+    """The public log entry exists once the seal is signed, so the file must not get lost."""
+    steps = _steps(workflow)
+    signing = next(s for s in steps if "checkseal seal-keyless" in s)
+    checking = next(s for s in steps if "checkseal verify-keyless" in s)
+    assert "        id: verify\n" in checking and "id: verify" not in signing
+    fake = tmp_path / "python"
+    fake.write_text(
+        '#!/bin/sh\ncase " $* " in\n'
+        '*" seal-keyless "*) for last; do :; done; echo signed > "$last" ;;\n'
+        f'*" verify-keyless "*) test -f "$5" || exit 9; exit {code} ;;\nesac\n'
+    )
+    fake.chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "SUBJECT": "s", "RECEIPT": "s", "NAME": "n"}
+    job = tmp_path / "job"
+    job.mkdir()
+    outcomes = []
+    for command in ("checkseal seal-keyless", "checkseal verify-keyless"):
+        script = _script(workflow, command)
+        done = subprocess.run(["bash", "-e", "-c", script], cwd=job, env=env, capture_output=True, timeout=60)
+        outcomes.append(done.returncode)
+    assert outcomes == [0, code]
+    (present,) = [p.name for p in job.iterdir()]
+    assert ("unverified" in present) is (code != 0)
+
+    ((name, paths),) = _uploads(workflow, "failure" if code else "success", {present}).items()
+    assert paths[0] == present
+    assert ("unverified" in name) is (code != 0)
+
+
+@pytest.mark.parametrize("workflow", ALL)
+def test_what_is_uploaded_after_other_endings(workflow):
+    ((good, (plain, *_)),) = _uploads(workflow, "success", set()).items()
+    unverified = plain.replace(".sigstore", ".unverified.sigstore")
+    for verify in ("failure", "cancelled", "skipped"):
+        ((name, paths),) = _uploads(workflow, verify, {unverified}).items()
+        assert (name, paths[0]) == (f"{good}-unverified", unverified)
+        assert _uploads(workflow, verify, set()) == {}  # nothing was signed
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    assert "continue-on-error" not in text  # a check that did not pass keeps the job red
+
+
 def test_every_seal_workflow_verifies_before_it_uploads():
     workflows = sorted(WORKFLOWS.glob("seal*.yml"))
-    assert len(workflows) == 4
+    assert {path.name for path in workflows} == set(ALL)
     for path in workflows:
         text = path.read_text(encoding="utf-8")
         sign, check, upload = (
             text.index(w) for w in ("seal-keyless \\", "verify-keyless", "upload-artifact@")
         )
         assert sign < check < upload, path.name
-        assert "continue-on-error" not in text and "if: always()" not in text

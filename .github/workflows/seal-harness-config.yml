@@ -57,22 +57,34 @@ jobs:
             --subject "$SUBJECT" \
             --name "$NAME" \
             --kind harness_config \
-            --out harness-config.sigstore.json
+            --out harness-config.unverified.sigstore.json
 
       - name: Self-verify the bundle (full Verifier Contract)
+        id: verify
         env:
           # The Fulcio SAN for a GitHub Actions workflow is the workflow ref.
           EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-harness-config.yml@${{ github.ref }}
           EXPECTED_ISSUER: https://token.actions.githubusercontent.com
         run: |
-          python -I -m checkseal verify-keyless harness-config.sigstore.json \
+          python -I -m checkseal verify-keyless harness-config.unverified.sigstore.json \
             --subject "$SUBJECT" \
             --identity "$EXPECTED_IDENTITY" \
             --issuer "$EXPECTED_ISSUER" \
             --proof-root .
+          mv -- harness-config.unverified.sigstore.json harness-config.sigstore.json  # the plain name means: checked
 
       - name: Upload the T2 seal
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          if-no-files-found: error
           name: harness-config-t2-seal
           path: harness-config.sigstore.json
+
+      # Signing has already left its public log entry. If the check did not pass or could not run
+      # (Sigstore out of reach), keep the file, but only as unverified. The job still fails.
+      - name: Keep a signed seal that was not verified
+        if: ${{ always() && steps.verify.outcome != 'success' && hashFiles('harness-config.unverified.sigstore.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harness-config-t2-seal-unverified
+          path: harness-config.unverified.sigstore.json
