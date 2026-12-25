@@ -281,6 +281,32 @@ def test_a_path_through_a_link_and_back_goes_where_the_system_says(tmp_path, sig
     assert sorted(p.name for p in tmp_path.iterdir()) == ["far", "link", "work"]
 
 
+@pytest.mark.parametrize(
+    ("link", "written"),
+    [
+        ("missing/../rows.jsonl", None),
+        ("rows.jsonl/../rows.jsonl", None),
+        ("rows.jsonl/", None),
+        ("store", None),  # itself
+        ("rows.jsonl", "rows.jsonl"),
+        ("other/../new.jsonl", "new.jsonl"),
+        ("second", "other/new.jsonl"),  # a link to a link to a file that is not there yet
+    ],
+)
+def test_a_store_link_leads_only_where_the_system_would_go(tmp_path, link, written):
+    files = _files(tmp_path, "seal-skillscan")
+    place = tmp_path / "place"
+    (place / "other").mkdir(parents=True)
+    (place / "second").symlink_to("other/new.jsonl")
+    files["store"].rename(place / "rows.jsonl")
+    files["store"] = place / "store"
+    files["store"].symlink_to(link)
+    before = _snapshot(place)
+    assert main(_command("seal-skillscan", files)) == (0 if written else 2)
+    after = _snapshot(place)
+    assert {name for name in after if after[name] != before.get(name)} == ({written} if written else set())
+
+
 @pytest.mark.parametrize("command", ["seal", "seal-keyless"])
 @pytest.mark.parametrize("uri", [".", "", "/", "https://example.test/r.json", "missing.json"])
 def test_a_proof_address_that_is_no_file_does_not_block_a_seal(tmp_path, signed, monkeypatch, command, uri):

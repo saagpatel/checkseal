@@ -53,7 +53,7 @@ def _say_done(*lines: object) -> None:
 
 
 def _cmd_keygen(args: argparse.Namespace) -> int:
-    from .sign.local import LocalKeySigner, write_private_pem, write_public_pem
+    from .sign.local import LocalKeySigner, new_private_pem, write_public_pem
 
     places = check_outputs({"--out": args.out, "--pub": args.pub}, {})
     args.out, args.pub = places["--out"], places.get("--pub")
@@ -61,7 +61,7 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
         raise FileExistsError(errno.EEXIST, "not overwriting an existing file", args.pub)
     signer = LocalKeySigner.generate()
     with undisturbed(args.out, args.out if args.pub is None else args.pub):
-        undo = write_private_pem(signer, args.out)
+        undo = new_private_pem(signer, args.out)
         if args.pub is not None:
             try:
                 write_public_pem(signer, args.pub)

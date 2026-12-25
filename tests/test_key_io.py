@@ -53,7 +53,7 @@ def test_private_key_is_written_where_fchmod_is_missing(tmp_path, monkeypatch):
     monkeypatch.delattr(os, "fchmod")
     path = tmp_path / "private.pem"
     signer = LocalKeySigner.generate()
-    write_private_pem(signer, str(path))
+    assert write_private_pem(signer, str(path)) is None
     assert load_private_signer(str(path)).keyid == signer.keyid
     if os.name == "posix":
         assert os.stat(path).st_mode & 0o777 == 0o600

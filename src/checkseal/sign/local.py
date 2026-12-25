@@ -119,8 +119,13 @@ def _write_new_file(path: str, content: bytes, *, private: bool) -> Callable[[],
     return lambda: remove_made(path, content)
 
 
-def write_private_pem(signer: LocalKeySigner, path: str) -> Callable[[], None]:
+def write_private_pem(signer: LocalKeySigner, path: str) -> None:
     """Write the private key to a new file that only its owner can read (see _write_new_file)."""
+    new_private_pem(signer, path)
+
+
+def new_private_pem(signer: LocalKeySigner, path: str) -> Callable[[], None]:
+    """The same for keygen, which may have to undo it. Gives the undo."""
     from cryptography.hazmat.primitives import serialization
 
     pem = signer._key.private_bytes(  # noqa: SLF001 - key IO helper

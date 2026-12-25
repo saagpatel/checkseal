@@ -56,10 +56,15 @@ class Place(str):
 def place_of(path: str, *, follow: bool = False) -> Place:
     """Whatever writes asks this once and then uses only the answer. A link at the end is one of the
     path only with `follow`; else it is a file of its own, which can be replaced."""
-    if isinstance(path, Place) or _DESCRIPTOR.fullmatch(os.fsdecode(path)):
-        return Place(path)
-    path = os.path.realpath(path) if follow else path
-    return Place(os.path.join(os.path.realpath(_folder(path), strict=True), os.path.basename(path)))
+    for _link in range(40):  # as many as Linux follows
+        if isinstance(path, Place) or _DESCRIPTOR.fullmatch(os.fsdecode(path)):
+            return Place(path)
+        os.stat(_folder(path))  # the system's own answer: "missing/.." is an error, not the folder before it
+        place = os.path.join(os.path.realpath(_folder(path), strict=True), os.path.basename(path))
+        if not follow or not os.path.islink(place):
+            return Place(place)
+        path = os.path.join(os.path.dirname(place), os.readlink(place))
+    raise OSError(errno.ELOOP, "too many links", path)
 
 
 def check_outputs(
