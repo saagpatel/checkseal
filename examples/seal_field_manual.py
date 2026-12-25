@@ -88,6 +88,7 @@ def main() -> None:
         provenance=Provenance(authority=Authority.OPERATOR),
     )
 
+    signer = load_private_signer(args.key)  # before anything is stored
     store = JsonlSealStore(args.store)
     store.append(CheckResult(subject, rights_gate))
     store.append(CheckResult(subject, provenance))
@@ -95,7 +96,6 @@ def main() -> None:
     from checkseal.seal import assemble
 
     predicate = assemble(store, subject)
-    signer = load_private_signer(args.key)
     seal = sign_local(predicate, signer, public=False)
     with open(args.out, "w", encoding="utf-8") as fh:
         fh.write(seal.to_intoto_jsonl() + "\n")

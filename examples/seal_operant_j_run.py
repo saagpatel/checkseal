@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 
 from checkseal.operantj import ingest_operant_j_receipt
 from checkseal.seal import assemble, sign_local
@@ -47,22 +48,23 @@ def main() -> None:
         )
 
     subject, entries = ingest_operant_j_receipt(args.receipt, name=args.name)
+    signer = load_private_signer(args.key) if args.key else None  # before anything is stored
     store = JsonlSealStore(args.store)
     for entry in entries:
         store.append(CheckResult(subject, entry))
 
-    if args.key:
+    if signer is not None:
         predicate = assemble(store, subject)
-        signer = load_private_signer(args.key)
         seal = sign_local(predicate, signer, public=False)
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(seal.to_intoto_jsonl() + "\n")
         print(f"sealed {len(entries)} observed judge checks for {subject.name} (T1) -> {args.out}")
     else:
         print(f"populated store with {len(entries)} observed judge checks for {subject.name} -> {args.store}")
-        print(f"  next: checkseal seal-keyless --store {args.store} --subject {args.receipt} \\")
-        print(f"        --name '{subject.name}' --kind artifact --media-type {subject.media_type} \\")
-        print("        --out operant-j.sigstore.json")
+        # The name comes from the receipt, so quote it: the line is meant to be pasted.
+        words = ["checkseal", "seal-keyless", "--store", args.store, "--subject", args.receipt]
+        words += [f"--name={subject.name}", "--kind", "artifact", f"--media-type={subject.media_type}"]
+        print(f"  next: {shlex.join([*words, '--out', 'operant-j.sigstore.json'])}")
     print(f"  subject (receipt) sha256 : {subject.digest}")
     print("  checks all enforced=observed, no enforced_proof (a benchmark observes; it enforces nothing)")
 

@@ -1,0 +1,76 @@
+"""What the example producers print can be pasted, and a bad key stops them before they store anything."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+ARTIFACTS = ROOT / "examples" / "artifacts"
+RECEIPT = ARTIFACTS / "operant-j-gemini-refusal-probe.vcr.jsonl"
+MANIFEST = ARTIFACTS / "harnessbench-semantic-clean-room.config-manifest.json"
+REPORT = ARTIFACTS / "harnessbench-semantic-clean-room.v1.json"
+HARNESS = ["--subject", str(MANIFEST), "--report", str(REPORT), "--report-uri", "r.json"]
+HOSTILE = "a'; touch pwned; echo '$(touch pwned)"
+
+
+def _run(folder: Path, example: str, arguments: list[str]) -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, str(ROOT / "examples" / example)] + arguments
+    return subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=60)
+
+
+def _printed_options(output: str) -> dict[str, str]:
+    from checkseal.__main__ import build_parser
+
+    lines = [line for line in output.splitlines() if "checkseal seal-keyless" in line]
+    assert len(lines) == 1, output
+    words = shlex.split(lines[0][lines[0].index("checkseal seal-keyless") :])
+    return vars(build_parser().parse_args(words[1:]))
+
+
+def test_a_judge_name_cannot_put_code_into_the_printed_command(tmp_path):
+    records = [json.loads(line) for line in RECEIPT.read_text(encoding="utf-8").splitlines()]
+    for record in records:
+        record["subject"][0]["name"] = HOSTILE
+    receipt, store = tmp_path / "my receipt.jsonl", tmp_path / "a store"
+    receipt.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    done = _run(tmp_path, "seal_operant_j_run.py", ["--receipt", str(receipt), "--store", str(store)])
+    assert done.returncode == 0, done.stderr
+    options = _printed_options(done.stdout)
+    assert options["name"] == HOSTILE
+    assert (options["subject"], options["store"]) == (str(receipt), str(store))
+
+
+def test_the_harness_example_prints_a_command_that_can_be_pasted(tmp_path):
+    store = str(tmp_path / "a store")
+    done = _run(tmp_path, "seal_harness_config.py", HARNESS + ["--name", HOSTILE, "--store", store])
+    assert done.returncode == 0, done.stderr
+    options = _printed_options(done.stdout)
+    assert (options["name"], options["store"]) == (HOSTILE, store)
+
+
+@pytest.mark.parametrize(
+    "example", ["seal_operant_j_run.py", "seal_harness_config.py", "seal_field_manual.py"]
+)
+def test_a_bad_key_leaves_no_store_behind(tmp_path, example):
+    key, store, out = tmp_path / "bad.pem", tmp_path / "store", tmp_path / "out"
+    key.write_text("not a key")
+    arguments = HARNESS if example == "seal_harness_config.py" else ["--receipt", str(RECEIPT)]
+    if example == "seal_field_manual.py":
+        manual, rights = tmp_path / "manual.md", tmp_path / "rights.json"
+        manual.write_bytes(b"manual")
+        digest = hashlib.sha256(b"manual").hexdigest()
+        evidence = {"artifact": {"sha256": digest}, "upstream_evidence": {"ledger_sha256": "0" * 64}}
+        rights.write_text(json.dumps(evidence))
+        arguments = ["--subject", str(manual), "--name", "n", "--rights", str(rights)]
+    done = _run(tmp_path, example, arguments + ["--key", str(key), "--store", str(store), "--out", str(out)])
+    assert done.returncode != 0
+    assert "private key" in done.stderr
+    assert not store.exists()
+    assert not out.exists()
