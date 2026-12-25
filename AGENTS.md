@@ -14,7 +14,7 @@ results. Keep the VCR v0.2 and in-toto Statement v1 contracts stable.
 # Setup
 
 Use `.python-version`, `.node-version`, and the committed `uv.lock`.
-Install the complete development environment with `uv sync --frozen --all-extras`.
+Install the complete development environment with `uv sync --locked --all-extras`.
 
 # Checks
 
