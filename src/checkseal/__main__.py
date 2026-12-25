@@ -26,7 +26,7 @@ from typing import IO, TextIO, cast
 
 from .digest import sha256_file
 from .files import check_outputs, write_after, write_atomic
-from .hbresolve import ReportLoader, default_report_loader
+from .hbresolve import ReportLoader, confined_report_loader
 from .model import CheckEntry, Predicate, Subject, SubjectKind, one_line
 from .seal import assemble, sign_local
 from .store import JsonlSealStore
@@ -213,25 +213,7 @@ def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
 
 
 def _build_loader(proof_root: str | None) -> ReportLoader | None:
-    if not proof_root:
-        return None
-
-    from .hbresolve import ProofError
-
-    root = os.path.realpath(proof_root)
-
-    def loader(uri: str) -> bytes:
-        cand = uri[len("file://") :] if uri.startswith("file://") else uri
-        full = os.path.realpath(cand if os.path.isabs(cand) else os.path.join(root, cand))
-        try:
-            inside = os.path.commonpath([root, full]) == root
-        except ValueError:  # another drive on Windows
-            inside = False
-        if not inside:
-            raise ProofError(f"enforced_proof path escapes --proof-root: {uri!r}")
-        return default_report_loader(full)
-
-    return loader
+    return confined_report_loader(proof_root) if proof_root else None
 
 
 def _cmd_seal_skillscan(args: argparse.Namespace) -> int:

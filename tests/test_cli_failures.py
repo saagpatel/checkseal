@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import replace
 
@@ -12,6 +13,7 @@ from checkseal.sign.local import write_public_pem
 from checkseal.verify import load_envelope
 from conftest import make_entry, make_subject, write_hb_report
 from test_end_to_end import _seal_two_checks
+from test_files import _command, _files
 from test_skillscan import FIXTURE_BUNDLE, make_report
 
 
@@ -310,3 +312,36 @@ def test_a_scan_without_a_real_time_writes_nothing(tmp_path):
     scan = ["seal-skillscan", "--report", str(report), "--bundle", str(FIXTURE_BUNDLE), "--store", str(store)]
     assert main([*scan, "--manifest-out", str(manifest)]) == 2
     assert not store.exists() and not manifest.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs links")
+@pytest.mark.parametrize("descriptors", [True, False])
+@pytest.mark.parametrize("swapped", ["reports", "reports/deep", "reports/deep/r.json"])
+def test_a_proof_path_swapped_after_the_check_does_not_lead_outside(
+    tmp_path, monkeypatch, swapped, descriptors
+):
+    from checkseal.__main__ import _build_loader
+
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    for folder, content in ((root, b"inside"), (outside, b"outside")):
+        (folder / "reports" / "deep").mkdir(parents=True)
+        (folder / "reports" / "deep" / "r.json").write_bytes(content)
+    (root / "link").symlink_to(root / "reports")
+    if not descriptors:  # as on Windows
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    load = _build_loader(str(root))
+    assert load is not None
+    assert load("reports/deep/r.json") == load("link/deep/r.json") == b"inside"
+    real, todo = os.path.realpath, [swapped]
+
+    def resolve_then_swap(path, **kwargs):
+        found = real(path, **kwargs)
+        if todo:
+            (root / todo[0]).rename(tmp_path / "away")
+            (root / todo[0]).symlink_to(outside / todo.pop())
+        return found
+
+    monkeypatch.setattr(os.path, "realpath", resolve_then_swap)
+    with pytest.raises((OSError, ValueError)):
+        load("reports/deep/r.json")
+    assert not todo
