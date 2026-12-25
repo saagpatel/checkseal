@@ -40,10 +40,10 @@ Rules:
   `"mcp_server"` for MCP server distributions — first-class kinds added to the core schema by an
   additive delta **signed off 2026-08-24** (same predicateType; every prior record stays valid).
   `"artifact"` remains accepted for records minted before the delta.
-- `subject.mediaType` is **mandatory**: it tells a verifier how to recompute identity. The
-  manifest media type means "recompute the canonical manifest from the installed tree and hash
-  it", which the caller does before running the verifier (see
-  [When the rules apply](#when-the-rules-apply)); any other media type means "hash the named artifact's raw bytes."
+- `subject.mediaType` is **mandatory**: it says which bytes the digest covers. With the manifest
+  media type those are the bytes of the canonical manifest file. With any other media type they are
+  the raw bytes of the artifact itself. The verifier hashes the file it is given in both cases. It
+  never builds a manifest, so [compare an installed folder](#comparing-an-installed-folder) in two steps.
 - `subject.name` (`skill/<slug>@<ref>`, `mcp-server/<name>@<version>`) is inert display metadata,
   **never identity**. A subject without a digest is structurally invalid in the base model.
 
@@ -70,8 +70,8 @@ directory that cannot be opened, and anything that is neither a file nor a direc
 named pipe. Only the excluded noise may be unreadable, and only real directories named `.git` or
 `__pycache__` count as noise; a file or symlink with that name does not.
 
-The manifest JSON is itself the publishable evidence artifact: per-file inspectable, and
-recomputable by any verifier (or a browser) from the installed tree.
+The manifest JSON is itself the publishable evidence artifact: per-file inspectable, and anyone who
+has the folder can build it again with `checkseal.bundle.canonical_manifest`.
 
 ## Check vocabulary
 
@@ -225,13 +225,23 @@ an allowed subject kind and a media type; ids in `scan/` and none in `runtime/`;
 and the N1 rules. One broken rule makes **every** check of the seal untrusted, so the seal is not
 authentic and `--authentic-only` fails too. Re-execution and proof lookup are then skipped.
 
-The verifier hashes the one file given with `--subject`. It never looks at an installed folder. To
-compare a folder, build its manifest first and verify against that file, not against a manifest
-that came with the seal:
+The browser verifier (`js/checkseal_verify.mjs`) does not apply this profile and says so in its report.
+
+### Comparing an installed folder
+
+`checkseal verify` hashes the one file given with `--subject` and compares that with the digest in the
+seal. It does not open a manifest, does not look for the files listed in it, and stops with an error
+when `--subject` is a folder. So a PASS with a manifest that came with the seal says nothing about
+the folder on your disk.
+
+To check your folder, build its manifest yourself and verify against that file:
 
 ```bash
 python -c 'import sys; from checkseal.bundle import canonical_manifest as m; sys.stdout.buffer.write(m(sys.argv[1])[0])' ./skill > installed.json
 checkseal verify skill.intoto.jsonl --subject installed.json --pubkey pub.pem
 ```
 
-The browser verifier (`js/checkseal_verify.mjs`) does not apply this profile and says so in its report.
+If a file was changed, added, removed or renamed, the manifest is different and the verdict is FAIL.
+To see which file, compare `installed.json` with the manifest that came with the seal. What the
+manifest leaves out is not compared: `.DS_Store`, `.git/`, `__pycache__/`, empty folders and file
+permissions.

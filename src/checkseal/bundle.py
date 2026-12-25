@@ -7,7 +7,9 @@ identified by bytes, never by a registry name. Two forms:
   a ``plugin.json``) is identified by its **canonical content manifest**: sorted
   posix-relative paths (NFC-normalized) mapped to per-file sha256, serialized
   canonically. The manifest JSON is itself the subject artifact — publishable,
-  per-file inspectable, and recomputable by any verifier from the installed tree.
+  per-file inspectable, and recomputable from the installed tree with
+  ``canonical_manifest``. The verifier only hashes the file it is given, so whoever checks an
+  installed tree builds its manifest first.
 * An archive-shaped distribution (a ``.mcpb`` zip, an npm/PyPI artifact) is
   identified by the sha256 of its exact bytes as distributed.
 
