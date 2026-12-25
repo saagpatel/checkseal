@@ -21,6 +21,7 @@ import unicodedata
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from importlib import import_module
+from pathlib import Path
 from typing import IO, Any
 
 
@@ -324,7 +325,7 @@ def _is_at(fh: IO[bytes], path: str) -> bool:
         return False
 
 
-def _lock(fh: IO[bytes], path: str, *, writing: bool) -> bool:
+def _lock(fh: Any, path: str, *, writing: bool, what: str = "the store") -> bool:
     """Wait for others, but not for ever. False only where the system or the disk says that it
     has no locks. Any other error stops here, before the content is read or changed."""
     end = time.monotonic() + _WAIT
@@ -337,15 +338,16 @@ def _lock(fh: IO[bytes], path: str, *, writing: bool) -> bool:
             return True
         except OSError as exc:
             busy = (errno.EWOULDBLOCK,) if fcntl is not None else (errno.EACCES, errno.EDEADLK)
-            if exc.errno in _UNSUPPORTED:
+            # On network disks a folder, which cannot be opened for writing, gives EBADF.
+            if exc.errno in _UNSUPPORTED or (exc.errno == errno.EBADF and isinstance(fh, int)):
                 return False
             if exc.errno not in (*busy, errno.EINTR):
                 hint = "start the lock service of this disk or its server, or " * (exc.errno == errno.ENOLCK)
-                text = f"the store cannot be locked ({exc.strerror}); {hint}use a store on another disk"
+                text = f"{what} cannot be locked ({exc.strerror}); {hint}use another disk"
                 raise OSError(exc.errno, text, path) from exc
         if time.monotonic() >= end:
             raise TimeoutError(
-                errno.ETIMEDOUT, f"another program has kept the store locked for {_WAIT} seconds", path
+                errno.ETIMEDOUT, f"another program has kept {what} locked for {_WAIT} seconds", path
             )
         time.sleep(0.01)
     return False
@@ -394,29 +396,70 @@ def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
     but before any of them takes its name, and an error in it leaves everything as it was.
 
     Old files stay beside the new ones until all are in place, and are put back on a failure.
+    The folders stay locked, so two runs for the same files take turns. A store is locked only
+    inside the block. Without folder locks a mixture of two runs is found at the end, an error.
     """
-    ready: dict[str, str] = {}
+    # Each path is resolved once: a link in it that changes later does not lead elsewhere.
+    places = {path: os.path.join(os.path.realpath(_folder(path)), os.path.basename(path)) for path in files}
+    ready: dict[str, tuple[str, os.stat_result]] = {}
     old: dict[str, str | None] = {}
-    try:
-        for path, data in files.items():
-            fd, ready[path] = _temporary_beside(path)
-            _write_and_sync(fd, data)
-        yield
-        for path, temporary in ready.items():
-            old[path] = _kept(path, f"{temporary}.old")
-            os.replace(temporary, path)
-    except BaseException:
-        for path, kept in old.items():
-            _put_back(path, kept, ready[path])
-        raise
-    finally:
-        for temporary in ready.values():
-            _remove(temporary)
+    with _folders_locked({os.path.dirname(place) for place in places.values()}) as locked:
+        try:
+            for path, data in files.items():
+                fd, temporary = _temporary_beside(places[path])
+                ready[path] = temporary, os.fstat(fd)
+                _write_and_sync(fd, data)
+            yield
+            for path, (temporary, _made) in ready.items():
+                old[path] = _kept(places[path], f"{temporary}.old")
+                os.replace(temporary, places[path])
+            for path in files if not locked else ():
+                if not _is_ours(places[path], ready[path][1], files[path]):
+                    raise OSError(f"another program wrote {path} at the same time; run this again")
+        except BaseException:
+            for path, kept in old.items():
+                _put_back(places[path], kept, *ready[path])
+            raise
+        finally:
+            for temporary, _made in ready.values():
+                _remove(temporary)
     for path, kept in old.items():
         if kept is not None:
             _remove(kept)
             if os.path.lexists(kept):
                 _say(f"checkseal: {path} is written, but its old version could not be removed: {kept}")
+
+
+@contextmanager
+def _folders_locked(folders: Collection[str]) -> Iterator[bool]:
+    """Keep other runs out. All take the folders in one order, so two cannot wait for each other.
+    Gives whether every folder could be locked."""
+    opened: dict[tuple[int, int], tuple[int, str]] = {}
+    locked = True
+    try:
+        for folder in folders:
+            try:
+                fd = os.open(folder, os.O_RDONLY)
+            except PermissionError:  # Windows opens no folder, and one may be writable but not readable
+                locked = False
+                continue
+            state = os.fstat(fd)
+            if opened.setdefault((state.st_dev, state.st_ino), (fd, folder))[0] != fd:
+                os.close(fd)
+        for _place, (fd, folder) in sorted(opened.items()):
+            locked = _lock(fd, folder, writing=True, what="the output folder") and locked
+        yield locked
+    finally:
+        for fd, _folder_name in opened.values():
+            os.close(fd)  # this unlocks as well
+
+
+def _is_ours(path: str, made: os.stat_result, content: bytes | None = None) -> bool:
+    """Whether the file at `path` is the one we made or, if `content` is given, holds the same."""
+    try:
+        return os.path.samestat(os.lstat(path), made) or Path(path).read_bytes() == content
+    except OSError:
+        return False
 
 
 def _kept(path: str, name: str) -> str | None:
@@ -434,8 +477,8 @@ def _kept(path: str, name: str) -> str | None:
     return name
 
 
-def _put_back(path: str, kept: str | None, temporary: str) -> None:
-    if os.path.lexists(temporary):  # it never took the name
+def _put_back(path: str, kept: str | None, temporary: str, made: os.stat_result) -> None:
+    if os.path.lexists(temporary) or not _is_ours(path, made):  # never there, or replaced since
         if kept is not None:
             _remove(kept)
         return

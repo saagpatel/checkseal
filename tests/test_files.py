@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,7 +27,7 @@ import checkseal.files
 import checkseal.seal
 from checkseal.__main__ import build_parser, main
 from checkseal.bundle import canonical_manifest
-from checkseal.files import append_whole
+from checkseal.files import append_whole, written_together
 from checkseal.model import Enforced, EnforcedProof
 from checkseal.seal import Seal
 from checkseal.sign.base import SigningTier
@@ -578,3 +579,98 @@ def test_only_a_read_only_file_can_still_be_replaced(tmp_path, monkeypatch, erro
         assert refused and exc.errno == getattr(errno, error)
     else:
         assert not refused
+
+
+def _pair(tmp_path, who: str, folder: str = "one") -> dict[str, bytes]:
+    # The second run names the same files the other way round, and one of them through a link.
+    if who == "A":
+        for name in ("one", "two"):
+            (tmp_path / name).mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "one")
+        for path in ("one/manifest", f"{folder}/seal"):
+            (tmp_path / path).write_bytes(b"old")
+        return {f"{tmp_path}/one/manifest": b"A", f"{tmp_path}/{folder}/seal": b"A"}
+    return {f"{tmp_path}/{folder}/seal": b"B", f"{tmp_path}/link/manifest": b"B"}
+
+
+def _run(files: dict[str, bytes]) -> None:
+    with written_together(files):
+        pass
+
+
+def _held(tmp_path) -> list[tuple[str, bytes]]:
+    return sorted((p.name, p.read_bytes()) for name in ("one", "two") for p in (tmp_path / name).iterdir())
+
+
+def _after_replace(monkeypatch, left: int, action, *, fails: bool) -> None:
+    """Run `action` right after so many replacements; perhaps let the next one fail."""
+    real = os.replace
+
+    def replace(*args):
+        nonlocal left
+        left -= 1
+        if left <= 0:
+            monkeypatch.setattr(os, "replace", real)
+        real(*args) if left >= 0 else _fail()
+        if left == 0:
+            action()
+            monkeypatch.setattr(os, "replace", replace if fails else real)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+@pytest.mark.skipif(checkseal.files.fcntl is None, reason="needs file locks")
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("folder", ["one", "two"])
+def test_a_second_run_for_the_same_outputs_waits_for_the_first(tmp_path, monkeypatch, folder, fails):
+    first, second, store = _pair(tmp_path, "A", folder), _pair(tmp_path, "B", folder), tmp_path / "one/store"
+    folders = {(tmp_path / name).stat().st_ino for name in ("one", folder)}
+    moved_on, real, taken = threading.Event(), checkseal.files.fcntl.flock, {}
+
+    def flock(fh, how):
+        if (place := os.fstat(fh if isinstance(fh, int) else fh.fileno()).st_ino) in folders:
+            taken.setdefault(threading.current_thread(), {})[place] = True
+        try:
+            real(fh, how)
+        except OSError:
+            moved_on.set()  # the second run has met the lock
+            raise
+
+    def run(files, line):
+        with written_together(files):
+            append_whole(str(store), lambda _before: line)
+        moved_on.set()  # or nothing has stopped the second run
+
+    other = threading.Thread(target=run, args=(second, b"B\n"))
+    monkeypatch.setattr(checkseal.files.fcntl, "flock", flock)
+    _after_replace(monkeypatch, 1, lambda: (other.start(), moved_on.wait(20)), fails=fails)
+    with pytest.raises(OSError, match="no space") if fails else nullcontext():
+        run(first, b"A\n")
+    other.join(20)
+    assert _held(tmp_path) == [("manifest", b"B"), ("seal", b"B"), ("store", b"A\nB\n")]
+    # Both take the folders in one order, or they could wait for each other for ever.
+    assert [list(places) for places in taken.values()] == [sorted(folders)] * 2
+
+
+@pytest.mark.parametrize(("after", "fails"), [(1, False), (2, False), (1, True)])
+def test_without_folder_locks_the_newer_files_stay_and_a_mixture_fails(tmp_path, monkeypatch, after, fails):
+    first, second = _pair(tmp_path, "A"), _pair(tmp_path, "B")
+    monkeypatch.setattr(checkseal.files, "fcntl", None)
+    _after_replace(monkeypatch, after, lambda: _run(second), fails=fails)
+    with pytest.raises(OSError, match="no space" if fails else "another program"):
+        _run(first)
+    assert _held(tmp_path) == [("manifest", b"B"), ("seal", b"B")]
+
+
+@pytest.mark.skipif(checkseal.files.fcntl is None, reason="needs file locks")
+@pytest.mark.parametrize("number", ["EBADF", "ENOTSUP", "ENOLCK", "EIO"])
+def test_a_folder_lock_that_fails_stops_before_anything_is_stored(tmp_path, monkeypatch, number):
+    def flock(_fh, _how):
+        raise OSError(getattr(errno, number), "")
+
+    monkeypatch.setattr(checkseal.files.fcntl, "flock", flock)
+    entered, no_locks_here = [], number in ("EBADF", "ENOTSUP")
+    with nullcontext() if no_locks_here else pytest.raises(OSError), written_together(_pair(tmp_path, "A")):
+        entered.append(True)
+    assert bool(entered) is no_locks_here
+    assert {content for _name, content in _held(tmp_path)} == {b"A" if no_locks_here else b"old"}
