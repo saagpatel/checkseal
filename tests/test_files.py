@@ -9,6 +9,7 @@ import argparse
 import os
 import stat
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ from checkseal.model import Enforced, EnforcedProof
 from checkseal.seal import Seal
 from checkseal.sign.base import SigningTier
 from checkseal.sign.local import LocalKeySigner, write_private_pem
-from checkseal.store import CheckResult, JsonlSealStore
+from checkseal.store import CheckResult, JsonlSealStore, readable_payload
 from conftest import make_entry, make_subject, write_hb_report
 from test_skillscan import FIXTURE_BUNDLE, make_report
 
@@ -342,7 +343,7 @@ def test_a_second_writer_waits_and_keeps_its_row(tmp_path, monkeypatch, existed)
     store = tmp_path / "store"
     if existed:
         store.write_bytes(b"old\n")
-    other = threading.Thread(target=append_whole, args=(str(store), ROW))
+    other = threading.Thread(target=append_whole, args=(str(store), lambda: ROW))
 
     def start_other():
         other.start()
@@ -351,7 +352,7 @@ def test_a_second_writer_waits_and_keeps_its_row(tmp_path, monkeypatch, existed)
 
     monkeypatch.setattr(checkseal.files, "_write", _half_then(start_other))
     with pytest.raises(OSError, match="no space"):
-        append_whole(str(store), b"A one\nA two\n")
+        append_whole(str(store), lambda: b"A one\nA two\n")
     other.join(10)
     assert store.read_bytes() == (b"old\n" if existed else b"") + ROW
 
@@ -363,10 +364,10 @@ def test_without_locks_a_failed_write_never_takes_rows_of_another(tmp_path, monk
     if existed:
         store.write_bytes(old)
     monkeypatch.setattr(checkseal.files, "fcntl", None)
-    write = _half_then(lambda: append_whole(str(store), ROW))
+    write = _half_then(lambda: append_whole(str(store), lambda: ROW))
     monkeypatch.setattr(checkseal.files, "_write", write)
     with pytest.raises(OSError, match=f"line {2 + existed} .*incomplete"):
-        append_whole(str(store), b"A one\nA two\n")
+        append_whole(str(store), lambda: b"A one\nA two\n")
     assert store.read_bytes() == old + b"A one\nA t\n" + ROW
 
 
@@ -385,7 +386,7 @@ def test_without_locks_rows_added_before_the_failed_write_stay(tmp_path, monkeyp
 
     monkeypatch.setattr(checkseal.files, "_write", write)
     with pytest.raises(OSError, match="no space"):
-        append_whole(str(store), b"A one\n")
+        append_whole(str(store), lambda: b"A one\n")
     assert store.read_bytes() == ROW
 
 
@@ -397,3 +398,29 @@ def test_a_second_run_does_not_store_the_same_rows_again(tmp_path, capsys):
     assert main(_command("seal-skillscan", files)) == 0
     assert files["store"].read_bytes() == stored
     assert "2 of 2 were already in the store" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(checkseal.files.fcntl is None, reason="needs file locks")
+def test_two_commands_at_once_number_and_compare_rows_one_after_the_other(tmp_path, monkeypatch):
+    store = JsonlSealStore(str(tmp_path / "store"))
+    results = [CheckResult(make_subject(b"body"), make_entry(check_id=f"guard/c{i}")) for i in range(3)]
+    real = JsonlSealStore.read
+
+    def slow_read(self):
+        rows = real(self)
+        time.sleep(0.05)  # long enough for the others to read the same rows, if nothing stops them
+        return rows
+
+    monkeypatch.setattr(JsonlSealStore, "read", slow_read)
+    new: list[int] = []
+    jobs = [threading.Thread(target=lambda: new.append(store.append_new(results))) for _ in range(4)]
+    jobs += [threading.Thread(target=store.append, args=(results[0],)) for _ in range(4)]
+    for job in jobs:
+        job.start()
+    for job in jobs:
+        job.join(20)
+    rows = real(store)
+    assert [row.id for row in rows] == list(range(1, len(rows) + 1))
+    kept = [row.payload for row in rows]
+    assert sum(new) + 4 == len(kept)
+    assert kept.count(readable_payload(results[1])) == kept.count(readable_payload(results[2])) == 1

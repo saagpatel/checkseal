@@ -164,17 +164,20 @@ def _remove(path: str) -> None:
         pass
 
 
-def append_whole(path: str, data: bytes) -> None:
+def append_whole(path: str, make: Callable[[], bytes]) -> None:
     """Append complete lines, all or none, without touching what others append meanwhile.
 
-    The file is locked where the system can do that. After a failure our own bytes are cut
-    off again, but only if they are still the end of the file. The file is never removed.
+    The file is locked where the system can do that. `make` runs under the lock and returns
+    the lines, so what it reads from the file is still true when they are written. After a
+    failure our own bytes are cut off again, but only if they are still the end of the file.
+    The file is never removed.
     """
     with open(path, "ab+", buffering=0) as fh:
         _lock(fh)
+        data = make()
         size = fh.seek(0, os.SEEK_END)
         # An editor may have dropped the last line end; two records on one line are unreadable.
-        if size > 0:
+        if data and size > 0:
             fh.seek(-1, os.SEEK_END)
             if fh.read(1) != b"\n":
                 data = b"\n" + data
