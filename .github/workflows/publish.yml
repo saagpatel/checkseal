@@ -206,10 +206,9 @@ jobs:
         with:
           packages-dir: dist/
           attestations: true
-          # PyPI may take one file and then fail. A second run must get past that one. Whether
-          # both are there with the right content is checked below.
-          skip-existing: true
 
+  # If PyPI took only one file, run the failed jobs again: it accepts the same file twice, and
+  # refuses another one under the same name.
   confirm:
     name: Confirm what PyPI lists
     needs: [build, publish]
