@@ -15,8 +15,8 @@ on:
         description: "Path to the artifact to seal"
         required: true
       name:
-        description: "Subject name recorded in the seal"
-        required: true
+        description: "Optional check: the name stored with the results. Another name stops the run"
+        default: ""
       kind:
         description: "Subject kind: artifact, harness_config, skill_bundle or mcp_server"
         default: artifact
@@ -72,13 +72,14 @@ jobs:
           if [ -n "$CS_MEDIA_TYPE" ]; then
             media=("--media-type=$CS_MEDIA_TYPE")
           fi
+          name="$(python -I .github/stored_name.py "$CS_STORE" "$CS_SUBJECT" "$CS_NAME")"
           trial="$(mktemp -d "${RUNNER_TEMP:?}/checkseal-trial.XXXXXX")"
           trap 'rm -rf -- "$trial"' EXIT
           python -I -m checkseal keygen --out "$trial/key.pem" --pub "$trial/pub.pem"
           python -I -m checkseal seal \
             --store "$CS_STORE" \
             --subject "$CS_SUBJECT" \
-            --name "$CS_NAME" \
+            "--name=$name" \
             --kind "$CS_KIND" \
             "${media[@]}" \
             --key "$trial/key.pem" \
@@ -100,10 +101,11 @@ jobs:
           if [ -n "$CS_MEDIA_TYPE" ]; then
             media=("--media-type=$CS_MEDIA_TYPE")
           fi
+          name="$(python -I .github/stored_name.py "$CS_STORE" "$CS_SUBJECT" "$CS_NAME")"
           python -I -m checkseal seal-keyless \
             --store "$CS_STORE" \
             --subject "$CS_SUBJECT" \
-            --name "$CS_NAME" \
+            "--name=$name" \
             --kind "$CS_KIND" \
             "${media[@]}" \
             --out seal.unverified.sigstore.json

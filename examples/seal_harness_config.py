@@ -13,7 +13,7 @@ demonstrable because HarnessBench declares ``config_sha256``.
         --subject examples/artifacts/harnessbench-semantic-clean-room.config-manifest.json \
         --report examples/artifacts/harnessbench-semantic-clean-room.v1.json \
         --report-uri examples/artifacts/harnessbench-semantic-clean-room.v1.json \
-        --key <t1-key.pem> --store /tmp/hc.jsonl \
+        --as-of 2026-08-16 --key <t1-key.pem> --store /tmp/hc.jsonl \
         --out examples/artifacts/harness-config.intoto.jsonl
 
 The subject artifact is the config's canonical content manifest, whose sha256 IS
@@ -59,12 +59,12 @@ from checkseal.store import CheckResult, JsonlSealStore
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--subject", required=True, help="the config manifest; its sha256 is config_sha256")
-    ap.add_argument("--name", default="harnessbench-semantic-clean-room")
+    ap.add_argument("--name", help="the name you expect; must be harnessbench-<subject of the report>")
     ap.add_argument("--report", required=True, help="the HarnessBench report JSON (evidence)")
     ap.add_argument(
         "--report-uri", required=True, help="the URI to record for enforced_proof (repo-relative)"
     )
-    ap.add_argument("--as-of", default="2026-08-16", help="YYYY-MM-DD the measurement is stamped with")
+    ap.add_argument("--as-of", help="YYYY-MM-DD of the measurement, when the report has no date")
     ap.add_argument("--store", required=True, help="the T0 store to populate with the enforced check")
     # Signing is optional. With --key/--out this T1-signs (the offline demo). Omit
     # both to only populate the store, so CI can seal-keyless it into a public T2
@@ -90,6 +90,15 @@ def main() -> None:
         isinstance(config_sha, str), "report declares no config_sha256 (needs CONTRACT-DELTA ask b)"
     )
     _refuse_unless(isinstance(threat_class, str) and threat_class, "report declares no threat_class")
+    # The labels in the seal come from the report, so they cannot belong to another one.
+    measured, version = report.get("subject"), report.get("corpus_version")
+    _refuse_unless(isinstance(measured, str) and measured, "report names no subject")
+    _refuse_unless(isinstance(version, str) and version, "report declares no corpus_version")
+    name = f"harnessbench-{measured}"
+    _refuse_unless(args.name in (None, name), f"the report is about {name!r}, not {args.name!r}")
+    as_of = report.get("generated_date") or args.as_of
+    _refuse_unless(isinstance(as_of, str) and len(as_of) == 10, "no YYYY-MM-DD date; give --as-of")
+    _refuse_unless(args.as_of in (None, as_of), f"the report is from {as_of}, not {args.as_of}")
 
     # The subject must BE the config the report measured, or the enforced claim is
     # about the wrong thing. This is the cryptographic honesty gate.
@@ -101,14 +110,14 @@ def main() -> None:
     )
 
     report_digest = sha256_hex(raw_report)
-    subject = Subject(kind=SubjectKind.HARNESS_CONFIG.value, digest=subject_digest, name=args.name)
+    subject = Subject(kind=SubjectKind.HARNESS_CONFIG.value, digest=subject_digest, name=name)
     proof = EnforcedProof(sha256=report_digest, uri=args.report_uri)
 
     gate = CheckEntry(
         check=Check(
             id=f"guard/{threat_class}",
             kind=CheckKind.GUARD,
-            version=str(report.get("corpus_version", "1")),
+            version=version,
             config_ref=config_sha,
         ),
         verdict=Verdict(
@@ -121,7 +130,7 @@ def main() -> None:
         evidence=Evidence(
             kind=EvidenceKind.LOG_DIGEST, grade=Grade.B, digest=report_digest, uri=args.report_uri
         ),
-        runtime=Runtime(ran_at=args.as_of + "T00:00:00Z", runner=Runner.CI),
+        runtime=Runtime(ran_at=as_of + "T00:00:00Z", runner=Runner.CI),
         provenance=Provenance(authority=Authority.AGENT),
     )
 
@@ -143,7 +152,7 @@ def main() -> None:
     else:
         print(f"populated store with 1 enforced check for {subject.name} -> {args.store}")
         words = ["checkseal", "seal-keyless", "--store", args.store, "--subject", args.subject]
-        words += [f"--name={args.name}", "--kind", "harness_config", "--out", "harness-config.sigstore.json"]
+        words += [f"--name={name}", "--kind", "harness_config", "--out", "harness-config.sigstore.json"]
         print(f"  next: {shlex.join(words)}")
     print(f"  subject (config) sha256 : {subject_digest}")
     print(f"  == report config_sha256 : {config_sha}")

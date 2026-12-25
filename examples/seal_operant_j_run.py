@@ -30,7 +30,7 @@ from checkseal.store import CheckResult, JsonlSealStore
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--receipt", required=True, help="OPERANT-J VCR receipt (vcr-<run>.jsonl)")
-    ap.add_argument("--name", help="override the seal subject name (default: judge id from receipt)")
+    ap.add_argument("--name", help="the judge you expect; must be the one named in the receipt")
     ap.add_argument("--store", required=True, help="the T0 store to populate with the observed checks")
     # Signing is optional, exactly as in seal_harness_config.py: with --key/--out this
     # T1-signs the offline demo; omit both to only populate the store, so CI can seal it

@@ -69,7 +69,8 @@ authentic seal, also one that records a failed check, so read the results before
 you publish it. Before it signs publicly, it makes the same seal with a throwaway
 key and stops if that one does not verify. For enforced checks, `proof_root` is the
 folder that the proof paths in the store are relative to. Use `.` when they start at
-the repository root, as in the bundled example. For a skill or an MCP server, give it the `media_type`
+the repository root, as in the bundled example. The seal gets the name that is stored with
+the results; a different `name` stops the run. For a skill or an MCP server, give it the `media_type`
 that `checkseal seal-skillscan` recorded in the store. If the check after signing fails
 or cannot run, the job fails and the seal comes as `checkseal-t2-seal-unverified`. Do not
 publish that one before `checkseal verify-keyless` accepts it.

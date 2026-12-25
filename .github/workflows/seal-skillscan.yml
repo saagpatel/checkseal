@@ -19,7 +19,6 @@ env:
   SKILL_REPO: https://github.com/anthropics/skills
   SKILL_SHA: 3b3fad96af16a10759d930941b4520ba0c40edae
   SKILL_PATH: skills/pdf
-  NAME: skill/anthropics-pdf@3b3fad9
 
 jobs:
   seal:
@@ -53,10 +52,11 @@ jobs:
 
       - name: Mint the public T2 keyless seal
         run: |
+          name="$(python -I .github/stored_name.py t0.jsonl subject.manifest.json "")"
           python -I -m checkseal seal-keyless \
             --store t0.jsonl \
             --subject subject.manifest.json \
-            --name "$NAME" \
+            "--name=$name" \
             --kind skill_bundle \
             --media-type application/vnd.checkseal.bundle-manifest+json \
             --out skillscan.unverified.sigstore.json
