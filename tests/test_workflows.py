@@ -7,14 +7,18 @@ import re
 import shlex
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from checkseal.__main__ import main
-from checkseal.model import Enforced, Grade, Predicate, Result
+from checkseal.model import CheckKind, Enforced, Grade, Predicate, Result
+from checkseal.profile_agent_tooling import BUNDLE_MANIFEST_MEDIA_TYPE, MCPB_MEDIA_TYPE
 from checkseal.sign.base import Identity, SigningTier
 from checkseal.statement import statement_bytes
+from checkseal.store import CheckResult, JsonlSealStore
 from conftest import make_entry, make_subject, write_hb_report
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -137,6 +141,58 @@ def test_the_proof_root_is_passed_as_data(repo):
     assert arguments is not None
     assert arguments[arguments.index("--proof-root") + 1] == str(odd.resolve())
     assert not (repo / "pwned").exists()
+
+
+def _sign_arguments(repo: Path, kind: str, media_type: str) -> list[str]:
+    code, arguments, output = _run(
+        _script("seal.yml", "checkseal seal-keyless"),
+        repo,
+        CS_STORE="store.jsonl",
+        CS_SUBJECT="artifact",
+        CS_NAME="n",
+        CS_KIND=kind,
+        CS_MEDIA_TYPE=media_type,
+        CS_PROOF_ROOT="",
+    )
+    assert code == 0, output
+    assert arguments is not None
+    return arguments[2:]
+
+
+@pytest.mark.parametrize(
+    ("kind", "media_type"),
+    [("skill_bundle", BUNDLE_MANIFEST_MEDIA_TYPE), ("mcp_server", MCPB_MEDIA_TYPE), ("artifact", "")],
+)
+def test_the_seal_workflow_signs_every_kind_of_subject(repo, monkeypatch, kind, media_type):
+    subject = replace(make_subject(BODY), name="n", kind=kind, media_type=media_type or None)
+    entry = make_entry(check_id="scan/test", kind=CheckKind.REVIEW, enforced=Enforced.OBSERVED)
+    JsonlSealStore(str(repo / "store.jsonl")).append(CheckResult(subject, entry))
+    signed: list[dict[str, Any]] = []
+
+    def sign(statement: dict[str, Any], **_kwargs: object) -> str:
+        signed.append(statement)
+        return "{}"
+
+    monkeypatch.setattr("checkseal.sign.keyless.sign_statement_keyless", sign)
+    monkeypatch.chdir(repo)
+    assert main(_sign_arguments(repo, kind, media_type)) == 0
+    assert signed[0]["predicate"]["subject"] == subject.to_jsonable()
+
+
+def test_the_media_type_is_passed_as_data(repo):
+    odd = "--name x $(touch pwned) `touch pwned`; touch pwned"
+    arguments = _sign_arguments(repo, "artifact", odd)
+    assert f"--media-type={odd}" in arguments
+    assert arguments[arguments.index("--name") + 1] == "n"
+    assert not (repo / "pwned").exists()
+
+
+def test_no_input_is_written_into_a_script():
+    for path in WORKFLOWS.glob("seal*.yml"):
+        text = path.read_text(encoding="utf-8")
+        blocks = re.findall(r"^( +)run: \|\n((?:\1 .*\n|\n)+)", text, flags=re.MULTILINE)
+        assert blocks, path.name
+        assert not any("${{" in body for _, body in blocks), path.name
 
 
 @pytest.mark.parametrize("workflow", ["seal.yml", "seal-operant-j.yml", "seal-skillscan.yml"])

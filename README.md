@@ -31,7 +31,8 @@ OIDC credential. The manual workflow is
 [`.github/workflows/seal.yml`](https://github.com/saagpatel/checkseal/blob/main/.github/workflows/seal.yml). It hands over every
 authentic seal, also one that records a failed check, so read the results before
 you publish it. For enforced checks, give it the folder with their HarnessBench
-reports as `proof_root`.
+reports as `proof_root`. For a skill or an MCP server, give it the `media_type`
+that `checkseal seal-skillscan` recorded in the store.
 
 ## Verification
 

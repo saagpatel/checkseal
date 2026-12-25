@@ -92,8 +92,8 @@ binding is a cryptographic one, so `resolve_enforced_proof` requires:
    exhibit a HarnessBench report that measured THIS exact config.
 
 A report without (2) **never resolves**: the verifier renders "gate unproven (weak
-binding)" and the enforced seal cannot pass. The rename attack and the weak-binding refusal are locked by
-`tests/test_propagation.py`.
+binding)" and the enforced seal cannot pass. The rename attack and the weak-binding
+refusal are locked by `tests/test_propagation.py`.
 
 ## Modeling choices I own (flagged, not core-schema changes)
 
