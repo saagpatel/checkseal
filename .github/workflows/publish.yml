@@ -45,7 +45,7 @@ jobs:
       - name: Test with the locked dependencies
         run: |
           uv sync --locked --all-extras --no-install-project
-          uv pip install --no-build-isolation --no-deps --editable .
+          uv pip install --python .venv/bin/python --no-build-isolation --no-deps --editable .
           uv run --no-sync pytest -q
 
   build:
