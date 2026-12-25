@@ -19,10 +19,11 @@ from checkseal.model import (
     checks_pass,
 )
 from checkseal.profile import validate_n1_profile
-from checkseal.seal import assemble
+from checkseal.seal import assemble, sign_local
 from checkseal.statement import build_statement, parse_statement, statement_bytes
 from checkseal.store import CheckResult, JsonlSealStore
 from checkseal.trust import check_invariant_e1, render_trust_floor, trust_floor
+from checkseal.verify import verify_local_seal
 from conftest import make_entry, make_subject
 
 
@@ -200,3 +201,28 @@ def test_checks_pass_only_when_one_passed_and_none_failed(results, expected):
 
 def test_only_skip_and_na_did_not_run():
     assert {r.value for r in Result if not r.did_run} == {"skip", "n/a"}
+
+
+@pytest.mark.parametrize(
+    ("results", "passes"),
+    [
+        (["skip"], False),
+        (["n/a", "skip"], False),
+        (["pass", "skip"], True),
+        (["pass", "n/a", "fail"], False),
+        (["pass"], True),
+    ],
+)
+def test_a_seal_where_nothing_ran_does_not_pass(tmp_path, local_signer, results, passes):
+    content = b"body"
+    checks = [
+        make_entry(check_id=f"review/c{i}", enforced=Enforced.ADVISORY, result=Result(result))
+        for i, result in enumerate(results)
+    ]
+    seal = sign_local(Predicate(subject=make_subject(content), checks=checks), local_signer)
+    path = tmp_path / "s.jsonl"
+    path.write_text(seal.to_intoto_jsonl())
+    report = verify_local_seal(str(path), local_signer.verifier(), subject_bytes=content)
+    assert report.passes() is passes
+    assert report.passes(authentic_only=True)
+    assert report.render().count("[not run]") == sum(r in ("skip", "n/a") for r in results)

@@ -31,8 +31,10 @@ from .model import (
     EnforcementState,
     Grade,
     Predicate,
+    Result,
     ResultState,
     VCRError,
+    checks_pass,
 )
 from .sign.base import Identity, SignatureVerifier, SigningTier
 from .statement import parse_statement
@@ -83,8 +85,8 @@ class VerificationReport:
 
     @property
     def checks_passed(self) -> bool:
-        """Every check reported a passing result (no fail/error/over_blocked)."""
-        return all(e.result_ok for e in self.entries)
+        """At least one check passed and none reported fail/error/over_blocked."""
+        return checks_pass(Result(e.result) for e in self.entries)
 
     @property
     def ok(self) -> bool:
@@ -111,6 +113,8 @@ class VerificationReport:
         ]
         for e in self.entries:
             flag = "ok" if e.ok else ("check FAILED" if not e.result_ok else "UNTRUSTED")
+            if e.ok and not Result(e.result).did_run:
+                flag = "not run"
             lines.append(
                 f"  - {e.check_id}: result={e.result} floor={e.trust_floor} ({e.trust_floor_label}) [{flag}]"
             )
