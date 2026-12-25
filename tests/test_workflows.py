@@ -486,27 +486,29 @@ def _steps(workflow: str) -> list[str]:
     return re.split(r"^      - ", text, flags=re.MULTILINE)[1:]
 
 
-def _uploads(workflow: str, verify: str, present: set[str]) -> dict[str, list[str]]:
+def _uploads(workflow: str, verify: str, present: set[str], upload: str = "success") -> dict[str, list[str]]:
     """What the upload steps send, as {artifact name: paths}.
 
-    `verify` is the outcome of the check after signing, `present` the seal files in the workspace.
+    `verify` and `upload` are the outcomes of the check after signing and of the normal upload,
+    `present` the seal files in the workspace.
     """
+    normal, again = (step for step in _steps(workflow) if "actions/upload-artifact@" in step)
+    assert "        id: upload\n" in normal and "        if: " not in normal
+    upload = upload if verify == "success" else "skipped"  # GitHub's default for a step without `if`
+    condition = r"always\(\) && steps\.upload\.outcome != 'success' && hashFiles\('(\S+)', '(\S+)'\) != ''"
+    name = r"steps\.verify\.outcome == 'success' && '(\S+)' \|\| '(\S+)'"
+    pattern = rf"        if: \$\{{\{{ {condition} \}}\}}\n(?:.*\n)+?          name: \$\{{\{{ {name} \}}\}}\n"
+    found = re.search(pattern, again)
+    assert found is not None, again
+    paths = [
+        s.split("          path:")[1].split("      #")[0].replace("|", "").split() for s in (normal, again)
+    ]
     done: dict[str, list[str]] = {}
-    for step in _steps(workflow):
-        if "actions/upload-artifact@" not in step:
-            continue
-        condition = re.search(r"^        if: (.+)$", step, flags=re.MULTILINE)
-        if condition is None:
-            runs = verify == "success"  # GitHub's default: only when every step before succeeded
-        else:
-            wanted = r"always\(\) && steps\.verify\.outcome != 'success' && hashFiles\('(\S+)'\) != ''"
-            file = re.fullmatch(rf"\$\{{\{{ {wanted} \}}\}}", condition[1])
-            assert file is not None, condition[1]
-            runs = verify != "success" and file[1] in present
-        if runs:
-            name = re.search(r"^          name: (\S+)$", step, flags=re.MULTILINE)
-            assert name is not None
-            done[name[1]] = step.split("          path:")[1].split("      #")[0].replace("|", "").split()
+    if upload == "success":
+        done[normal.split("          name: ")[1].split("\n")[0]] = paths[0]
+    elif present & {found[1], found[2]}:
+        others = [path for path in paths[1] if "sigstore" not in path]
+        done[found[3] if verify == "success" else found[4]] = sorted(present & set(paths[1])) + others
     return done
 
 
@@ -550,6 +552,9 @@ def test_what_is_uploaded_after_other_endings(workflow):
         ((name, paths),) = _uploads(workflow, verify, {unverified}).items()
         assert (name, paths[0]) == (f"{good}-unverified", unverified)
         assert _uploads(workflow, verify, set()) == {}  # nothing was signed
+    for upload in ("failure", "cancelled", "skipped"):  # the check passed, but the file did not get out
+        ((name, paths),) = _uploads(workflow, "success", {plain}, upload).items()
+        assert (name, paths[0]) == (f"{good}-second-upload", plain)
     text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
     assert "continue-on-error" not in text  # a check that did not pass keeps the job red
 

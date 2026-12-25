@@ -33,7 +33,7 @@ from pathlib import Path
 from new_store import create_store
 
 from checkseal.digest import sha256_file, sha256_hex
-from checkseal.files import check_outputs
+from checkseal.files import check_outputs, write_atomic
 from checkseal.hbresolve import resolve_enforced_proof
 from checkseal.model import (
     Authority,
@@ -153,8 +153,7 @@ def main() -> None:
     if signer is not None:
         predicate = assemble(store, subject)
         seal = sign_local(predicate, signer, public=False)
-        with open(args.out, "w", encoding="utf-8") as fh:
-            fh.write(seal.to_intoto_jsonl() + "\n")
+        write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
         print(f"sealed 1 enforced check for {one_line(subject.name)} (T1) -> {args.out}")
     else:
         print(f"populated store with 1 enforced check for {one_line(subject.name)} -> {args.store}")

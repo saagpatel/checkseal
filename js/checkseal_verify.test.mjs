@@ -240,7 +240,7 @@ test("a seal that is not genuine reads FAIL whatever it records", async () => {
 });
 
 // Runs the script of examples/receipts.html with just enough of a page around it.
-async function pageText(files, artifactBytes) {
+async function openPage(files) {
   const html = readFileSync(join(repoRoot, "examples/receipts.html"), "utf8");
   const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
   class Element {
@@ -261,17 +261,56 @@ async function pageText(files, artifactBytes) {
     createElement: () => new Element(),
     createTextNode: (value) => value,
   };
-  const fetch = async (url) => new Response(files[url.endsWith(".pem") ? "key" : "seal"]);
+  const fetch = async (url) => {
+    const file = files[url.endsWith(".pem") ? "key" : "seal"];
+    return file === undefined ? new Response("not found", { status: 404 }) : new Response(file);
+  };
   const names = script.match(/import \{([^}]*)\} from "\.\.\/js\/checkseal_verify\.mjs";/);
-  const body = script.replace(names[0], "").replace(/load\(\)\.catch/, "return load().catch");
   const module = await import("./checkseal_verify.mjs");
   const AsyncFunction = (async () => {}).constructor;
-  await new AsyncFunction("document", "fetch", "verifier", `const {${names[1]}} = verifier;\n${body}`)(
-    document, fetch, module,
-  );
-  if (!byId.card.textContent.startsWith("Failed")) await byId.artifact.on.change({ target: { files: [{ arrayBuffer: async () => artifactBytes }] } });
-  return byId.card;
+  const body = script.replace(names[0], `const {${names[1]}} = verifier;`);
+  await new AsyncFunction("document", "fetch", "verifier", body)(document, fetch, module);
+  return { card: byId.card, choose: (...chosen) => byId.artifact.on.change({ target: { files: chosen } }) };
 }
+
+async function pageText(files, artifactBytes) {
+  const { card, choose } = await openPage(files);
+  await choose({ arrayBuffer: async () => artifactBytes });
+  return card;
+}
+
+test("the page never shows the verdict of another file than the one chosen last", async () => {
+  const f = fixture();
+  const seal = JSON.stringify(f.envelope);
+  const key = `-----BEGIN PUBLIC KEY-----\n${f.pubkey_raw_b64}\n-----END PUBLIC KEY-----\n`;
+  const right = { arrayBuffer: async () => b64(f.artifact_b64) };
+  const wrong = { arrayBuffer: async () => new Uint8Array(1) };
+  const unreadable = { arrayBuffer: async () => { throw new Error("gone\nPASS"); } };
+  const slow = (file) => {
+    let finish;
+    const ready = new Promise((resolve) => { finish = resolve; });
+    return { arrayBuffer: async () => { await ready; return file.arrayBuffer(); }, finish };
+  };
+  const { card, choose } = await openPage({ seal, key });
+  const passes = () => card.textContent.includes("PASS");
+  for (const [files, then] of [[[wrong], /INCOMPLETE$/], [[unreadable], /^not verified: gone\\u\{a\}/], [[], /INCOMPLETE$/]]) {
+    await choose(right);
+    assert.match(card.textContent, /subset: PASS$/);
+    const running = choose(...files);
+    assert.ok(!passes(), "while the next file is read");
+    await running;
+    assert.match(card.textContent, then);
+  }
+  for (const [first, second, passed] of [[right, wrong, false], [wrong, right, true], [unreadable, right, true]]) {
+    const late = slow(first);
+    const running = choose(late);
+    await choose(second);
+    late.finish();
+    await running;
+    assert.equal(passes(), passed, card.textContent);
+  }
+  for (const files of [{ key }, { seal }]) assert.match((await pageText(files, b64(f.artifact_b64))).textContent, /^not verified: .*404/);
+});
 
 test("the example page says the same as the report", async () => {
   const f = fixture();
@@ -318,7 +357,7 @@ test("text from the seal cannot add lines or turn the text around in the report"
   }
   const key = `-----BEGIN PUBLIC KEY-----\n${f.pubkey_raw_b64}\n-----END PUBLIC KEY-----\n`;
   const card = await pageText({ seal: "x\u202e\u2028", key }, b64(f.artifact_b64));
-  assert.match(card.textContent, /^Failed to load seal: /);
+  assert.match(card.textContent, /^not verified: /);
   assert.doesNotMatch(card.textContent, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
 });
 
@@ -339,6 +378,6 @@ test("a seal file is read exactly as the command line reads it", async () => {
   }
   for (const [name, seal] of Object.entries(refused)) {
     const card = await pageText({ seal, key }, b64(f.artifact_b64));
-    assert.match(card.textContent, /^Failed to load seal: /, name);
+    assert.match(card.textContent, /^not verified: /, name);
   }
 });

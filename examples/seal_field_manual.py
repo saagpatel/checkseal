@@ -28,7 +28,7 @@ import json
 from new_store import create_store
 
 from checkseal.digest import sha256_file, sha256_hex
-from checkseal.files import check_outputs
+from checkseal.files import check_outputs, write_atomic
 from checkseal.model import (
     Authority,
     Check,
@@ -115,8 +115,7 @@ def main() -> None:
 
     predicate = assemble(store, subject)
     seal = sign_local(predicate, signer, public=False)
-    with open(args.out, "w", encoding="utf-8") as fh:
-        fh.write(seal.to_intoto_jsonl() + "\n")
+    write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
     print(f"sealed {len(predicate.checks)} real checks for {one_line(name_of(subject))} -> {args.out}")
     print(f"subject sha256 {subject_digest[:16]}...  rights digest {rights_digest[:16]}...")
 
