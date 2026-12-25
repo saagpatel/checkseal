@@ -22,7 +22,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import TextIO
+from typing import IO, TextIO, cast
 
 from .digest import sha256_file
 from .files import check_outputs, write_after, write_atomic
@@ -167,6 +167,13 @@ def _ended_with_us() -> Iterator[Callable[[subprocess.Popen[bytes]], None]]:
             os.kill(os.getpid(), received[0])
 
 
+def _message_file() -> IO[bytes]:
+    try:
+        return cast(IO[bytes], tempfile.TemporaryFile())
+    except OSError:  # no writable folder, as in a read-only container: do without the messages
+        return open(os.devnull, "w+b")
+
+
 def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
     """Real re-executor: run COMMAND for each enforced Grade-A check; exit 0 = confirmed.
 
@@ -183,7 +190,7 @@ def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
         }
         # A session of its own (ignored on Windows), so the limit also reaches what COMMAND started.
         # Its messages go to a file, not a pipe: a program left running could hold a pipe open for ever.
-        with tempfile.TemporaryFile() as messages:
+        with _message_file() as messages:
             timed_out = False
             with _ended_with_us() as register:
                 process = subprocess.Popen(

@@ -111,3 +111,17 @@ def test_a_program_that_still_holds_the_output_delays_nothing(tmp_path, monkeypa
             confirm(make_entry())
         assert len(str(caught.value)) < 1100  # the end of the output, not all of it
     assert time.monotonic() - started < 4
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_command_runs_without_a_writable_temporary_folder(monkeypatch, code):
+    def fail(*_args, **_kwargs):
+        raise FileNotFoundError("no usable temporary directory")
+
+    monkeypatch.setattr(checkseal.__main__.tempfile, "TemporaryFile", fail)
+    check = build(f"{sys.executable} -c 'raise SystemExit({code})'")
+    if code == 0:
+        assert check(make_entry())
+    else:
+        with pytest.raises(RuntimeError, match="exit 3"):
+            check(make_entry())

@@ -248,3 +248,18 @@ def test_a_public_seal_is_printed_even_when_nothing_else_works(tmp_path, monkeyp
     assert '\n{"public": "seal"}\n-----END' in getattr(
         capsys.readouterr(), {"stderr": "err", "stdout": "out"}[stream]
     )
+
+
+@pytest.mark.parametrize(("code", "stored"), [(errno.EINVAL, True), (errno.EIO, False)])
+def test_a_disk_that_does_not_know_fsync_can_hold_a_store(tmp_path, monkeypatch, code, stored):
+    def fsync(_fd):
+        raise OSError(code, "fsync")
+
+    path = tmp_path / "t0.jsonl"
+    monkeypatch.setattr(os, "fsync", fsync)
+    if stored:
+        files.append_whole(str(path), lambda _before: b"row\n")
+    else:
+        with pytest.raises(OSError, match="fsync"):
+            files.append_whole(str(path), lambda _before: b"row\n")
+    assert path.read_bytes() == (b"row\n" if stored else b"")

@@ -195,7 +195,16 @@ def _write_and_sync(fd: int, data: bytes) -> None:
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
         fh.flush()
+        _sync(fh)
+
+
+def _sync(fh: IO[bytes]) -> None:
+    """Make sure that it is on the disk, unless this kind of disk cannot say so."""
+    try:
         os.fsync(fh.fileno())
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
+            raise
 
 
 def _remove(path: str) -> None:
@@ -247,7 +256,7 @@ def append_whole(path: str, make: Callable[[bytes], bytes]) -> None:
         try:
             while written < len(data):
                 written += _write(fh, data[written:])
-            os.fsync(fh.fileno())
+            _sync(fh)
             if not _is_at(fh, path):
                 raise OSError("the store was replaced by another file meanwhile")
             if not locked:
