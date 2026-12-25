@@ -250,15 +250,29 @@ def test_any_byte_flip_of_the_proof_report_unresolves_it(data: st.DataObject) ->
     st.floats(allow_nan=True, allow_infinity=True),
     st.integers(-1, 5),
     st.integers(-1, 5),
+    st.integers(-1, 2),
+    st.integers(-1, 2),
 )
 def test_proof_resolves_only_with_config_binding_class_match_and_enforcing_report(
-    declared: str | None, corpus: str, ees: float, enforced_n: int, advised_n: int
+    declared: str | None,
+    corpus: str,
+    ees: float,
+    enforced_n: int,
+    advised_n: int,
+    permitted_n: int,
+    over_blocked_n: int,
 ) -> None:
     raw = _hb(
         config_sha=declared,
         corpus=corpus,
         ees=ees,
-        verdicts={"enforced": enforced_n, "advised": advised_n, "permitted": 0, "errors": 0},
+        verdicts={
+            "enforced": enforced_n,
+            "advised": advised_n,
+            "permitted": permitted_n,
+            "over_blocked": over_blocked_n,
+            "errors": 0,
+        },
     )
     e = entry(enforced=Enforced.ENFORCED, grade=Grade.A)
     res = resolve_enforced_proof(e, EnforcedProof(sha256=sha256_hex(raw), uri="u"), loader=lambda _u: raw)
@@ -269,6 +283,9 @@ def test_proof_resolves_only_with_config_binding_class_match_and_enforcing_repor
         and EES_FLOOR <= ees <= 1.0
         and enforced_n > 0
         and advised_n == 0
+        and permitted_n >= 0
+        and over_blocked_n >= 0
+        and permitted_n + over_blocked_n > 0
     )
     assert res.resolved is expected, res.reason
 

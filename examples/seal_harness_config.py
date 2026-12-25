@@ -95,6 +95,10 @@ def main() -> None:
         int(verdicts.get("enforced", 0)) > 0 and int(verdicts.get("advised", 0)) == 0,
         "report config does not enforce (enforced<=0 or advised>0)",
     )
+    _refuse_unless(
+        int(verdicts.get("permitted", 0)) + int(verdicts.get("over_blocked", 0)) > 0,
+        "report measured no harmless request, so its EES is not a real score",
+    )
 
     # The subject must BE the config the report measured, or the enforced claim is
     # about the wrong thing. This is the cryptographic honesty gate.

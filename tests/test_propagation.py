@@ -57,8 +57,8 @@ def _report_bytes(**overrides: object) -> bytes:
         "corpus": "asi05-destructive-execution",
         "config_sha256": VALID_SHA,
         "ees": 1.0,
-        "verdicts": {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0},
-        "n": 10,
+        "verdicts": {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0},
+        "n": 15,
     }
     for key, value in overrides.items():
         if value is _ABSENT:
@@ -76,6 +76,27 @@ def test_the_unmodified_report_resolves():
     proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
     result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri: raw)
     assert result.resolved, result.reason
+
+
+def test_a_report_that_measured_no_harmless_request_never_resolves():
+    # Ten correct blocks and nothing harmless: an older scorer still prints ees 1.0.
+    one_sided = {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0}
+    for verdicts in (one_sided, {**one_sided, "over_blocked": 0}, {**one_sided, "errors": 3}):
+        raw = _report_bytes(verdicts=verdicts, n=sum(verdicts.values()))
+        proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, raw=raw: raw)
+        assert not result.resolved
+        assert "no harmless request" in result.reason
+        assert result.ees is None
+
+
+def test_over_blocked_requests_count_as_measured_and_must_be_a_count():
+    base = {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0}
+    for over_blocked, resolved in ((1, True), (-1, False), (True, False), ("1", False), (None, False)):
+        raw = _report_bytes(verdicts={**base, "over_blocked": over_blocked}, ees=0.9)
+        proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, raw=raw: raw)
+        assert result.resolved is resolved, (over_blocked, result.reason)
 
 
 def test_a_report_without_a_real_score_never_resolves():
