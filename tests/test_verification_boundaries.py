@@ -4,10 +4,12 @@ import json
 
 import pytest
 
+from checkseal.dsse import PAYLOAD_TYPE, Envelope, pae
 from checkseal.model import Enforced, Predicate, VCRError
 from checkseal.sign.base import Identity, SigningTier
 from checkseal.sign.local import LocalKeySigner
-from checkseal.verify import load_envelope, verify_keyless_seal, verify_local_seal
+from checkseal.statement import statement_bytes
+from checkseal.verify import VerificationReport, load_envelope, verify_keyless_seal, verify_local_seal
 from conftest import make_entry, make_subject, write_hb_report
 from test_end_to_end import _seal_two_checks
 
@@ -139,3 +141,18 @@ def test_a_seal_file_with_a_second_line_is_refused(tmp_path, more):
     seal_path.write_text(line + "\n" + (line if more == "again" else more) + "\n", encoding="utf-8")
     with pytest.raises(VCRError, match="one seal"):
         load_envelope(str(seal_path))
+
+
+def test_another_payload_type_is_refused_even_when_honestly_signed(tmp_path):
+    signer, subject = LocalKeySigner.generate(), make_subject(b"body")
+    payload = statement_bytes(Predicate(subject=subject, checks=[make_entry(enforced=Enforced.ADVISORY)]))
+    path = tmp_path / "seal"
+
+    def verify(kind: str) -> VerificationReport:
+        envelope = Envelope(payload, kind, [signer.sign(pae(kind, payload))])
+        path.write_text(json.dumps(envelope.to_jsonable()))
+        return verify_local_seal(str(path), signer.verifier(), subject_bytes=b"body")
+
+    assert verify(PAYLOAD_TYPE).ok
+    with pytest.raises(VCRError, match="unexpected DSSE payloadType"):
+        verify("application/json")

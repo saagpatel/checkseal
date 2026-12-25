@@ -141,6 +141,10 @@ test("each malformed Statement is refused for its own fault, and the unchanged o
     [(s) => { s.predicate.checks = []; }, /checks must be non-empty/],
     [(s) => { s.predicate.checks = [null]; }, /checks\[0\]: must be an object/],
     [(s) => { s.predicate.checks[0].runtime.duration_ms = -1; }, /duration_ms: non-negative int/],
+    [(s) => { s.predicate.checks[0].runtime.duration_ms = 1.5; }, /duration_ms: non-negative int/],
+    [(s) => { s.predicate.checks[0].runtime.duration_ms = "1"; }, /duration_ms: non-negative int/],
+    [(s) => { s.subject = []; }, /Statement subject must contain one object/],
+    [(s) => { s.subject.push(s.subject[0]); }, /Statement subject must contain one object/],
     [(s) => { s.predicate.checks[0].check.id = '<img src=x onerror="alert(1)">'; }, /check\.id: bad pattern/],
   ]) {
     const statement = validStatement();
@@ -158,6 +162,9 @@ test("a malformed envelope around a valid Statement is refused for its own fault
   for (const [change, reason] of [
     [{ payload: "%%%" }, /not canonical padded base64/],
     [{ signatures: [] }, /signatures: non-empty list/],
+    [{ signatures: [{ sig: "" }] }, /signatures\[0\]\.sig: empty/],
+    [{ signatures: [{ sig: "AA==", cert: 1 }] }, /signatures\[0\]\.cert: must be a string/],
+    [{ signatures: [{ sig: "AA==", keyid: 1 }] }, /signatures\[0\]\.keyid: must be a string/],
     [{ payloadType: "text/plain" }, /unexpected DSSE payloadType/],
   ]) {
     const envelope = { ...around(validStatement()), ...change };

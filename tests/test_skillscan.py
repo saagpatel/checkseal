@@ -68,6 +68,22 @@ def test_report_with_wrong_digest_is_refused():
     assert digest != "f" * 64
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("schema", "skillscan-report/v2", "report.schema: expected"),
+        ("kind", "artifact", "report.subject.kind: 'artifact' not in"),
+        ("media_type", "application/vnd.mcpb+zip", "directory bundle must use media_type"),
+    ],
+)
+def test_a_report_with_one_wrong_label_is_refused(field, value, reason):
+    report = json.loads(make_report())
+    seed_from_report(json.dumps(report).encode(), FIXTURE_BUNDLE)
+    (report if field == "schema" else report["subject"])[field] = value
+    with pytest.raises(VCRError, match=reason):
+        seed_from_report(json.dumps(report).encode(), FIXTURE_BUNDLE)
+
+
 def test_report_with_skip_result_is_rejected_at_parse():
     report = make_report(
         checks=[{"id": "scan/injection-patterns", "result": "skip", "findings": 0, **RULES, "detail": []}]
