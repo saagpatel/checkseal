@@ -88,7 +88,7 @@ def test_an_invalid_scan_id_leaves_the_store_usable(tmp_path, capsys, check_id):
     artifact, store, report = _store_and_bad_scan(tmp_path, check_id)
     before = store.read_bytes()
     scan = ["seal-skillscan", "--report", str(report), "--bundle", str(FIXTURE_BUNDLE), "--store", str(store)]
-    assert main(scan) == 1
+    assert main(scan) == 2
     assert "refused" in capsys.readouterr().err
     assert store.read_bytes() == before
 

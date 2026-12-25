@@ -142,7 +142,7 @@ def test_cli_refuses_drifted_bundle(tmp_path, capsys):
             str(tmp_path / "t0.jsonl"),
         ]
     )
-    assert rc == 1
+    assert rc == 2
     assert "refused" in capsys.readouterr().err
 
 

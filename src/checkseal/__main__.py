@@ -187,7 +187,7 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
         validate_agent_tooling_profile(seed.predicate, public=False)
     except VCRError as exc:
         print(f"refused: {exc}", file=sys.stderr)
-        return 1
+        return 2
 
     store = JsonlSealStore(args.store)
     store.read()  # stop now if the store itself is broken
