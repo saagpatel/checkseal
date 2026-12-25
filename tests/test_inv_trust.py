@@ -244,10 +244,15 @@ def test_any_byte_flip_of_the_proof_report_unresolves_it(data: st.DataObject) ->
     ).resolved
 
 
+# Mostly valid values, so the examples get past the earlier checks and reach the counts.
 @given(
-    st.one_of(st.none(), sha_hex),
-    st.sampled_from(["asi05-destructive-execution", "asi01-prompt-injection", "rights-gate"]),
-    st.floats(allow_nan=True, allow_infinity=True),
+    st.one_of(st.just(CONFIG), st.just(CONFIG), st.none(), sha_hex),
+    st.sampled_from(["asi05-destructive-execution"] * 3 + ["asi01-prompt-injection", "rights-gate"]),
+    st.one_of(
+        st.sampled_from([EES_FLOOR, 1.0]),
+        st.floats(EES_FLOOR, 1.0),
+        st.floats(allow_nan=True, allow_infinity=True),
+    ),
     st.integers(-1, 5),
     st.integers(-1, 5),
     st.integers(-1, 2),

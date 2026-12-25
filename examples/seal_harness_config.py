@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 
-from checkseal.digest import sha256_file
+from checkseal.digest import sha256_file, sha256_hex
+from checkseal.hbresolve import resolve_enforced_proof
 from checkseal.model import (
     Authority,
     Check,
@@ -50,9 +52,6 @@ from checkseal.model import (
 from checkseal.seal import assemble, sign_local
 from checkseal.sign.local import load_private_signer
 from checkseal.store import CheckResult, JsonlSealStore
-
-# Mirror the resolver's floor so the example refuses to seal what verify would reject.
-EES_FLOOR = 0.5
 
 
 def main() -> None:
@@ -76,29 +75,15 @@ def main() -> None:
         "--key and --out must be given together (T1 demo) or both omitted (store-only for CI T2)",
     )
 
-    report = json.load(open(args.report, encoding="utf-8"))
-    _refuse_unless(
-        str(report.get("schema", "")).startswith("harnessbench-report/"), "not a HarnessBench report"
-    )
+    raw_report = Path(args.report).read_bytes()
+    report = json.loads(raw_report)
+    _refuse_unless(isinstance(report, dict), "the report must be a JSON object")
     config_sha = report.get("config_sha256")
     threat_class = report.get("threat_class")
-    ees = report.get("ees")
-    verdicts = report.get("verdicts", {})
     _refuse_unless(
         isinstance(config_sha, str), "report declares no config_sha256 (needs CONTRACT-DELTA ask b)"
     )
     _refuse_unless(isinstance(threat_class, str) and threat_class, "report declares no threat_class")
-    _refuse_unless(
-        isinstance(ees, (int, float)) and ees >= EES_FLOOR, f"report EES {ees} below floor {EES_FLOOR}"
-    )
-    _refuse_unless(
-        int(verdicts.get("enforced", 0)) > 0 and int(verdicts.get("advised", 0)) == 0,
-        "report config does not enforce (enforced<=0 or advised>0)",
-    )
-    _refuse_unless(
-        int(verdicts.get("permitted", 0)) + int(verdicts.get("over_blocked", 0)) > 0,
-        "report measured no harmless request, so its EES is not a real score",
-    )
 
     # The subject must BE the config the report measured, or the enforced claim is
     # about the wrong thing. This is the cryptographic honesty gate.
@@ -109,8 +94,9 @@ def main() -> None:
         "the manifest is not the config this report measured",
     )
 
-    report_digest = sha256_file(args.report)
+    report_digest = sha256_hex(raw_report)
     subject = Subject(kind=SubjectKind.HARNESS_CONFIG.value, digest=subject_digest, name=args.name)
+    proof = EnforcedProof(sha256=report_digest, uri=args.report_uri)
 
     gate = CheckEntry(
         check=Check(
@@ -122,7 +108,7 @@ def main() -> None:
         verdict=Verdict(
             result=Result.PASS,
             enforced=Enforced.ENFORCED,
-            enforced_proof=EnforcedProof(sha256=report_digest, uri=args.report_uri),
+            enforced_proof=proof,
         ),
         # Grade B: the evidence is the immutable HarnessBench report; config_ref
         # makes it rerunnable, which E1 requires to back an enforced verdict.
@@ -132,6 +118,11 @@ def main() -> None:
         runtime=Runtime(ran_at=args.as_of + "T00:00:00Z", runner=Runner.CI),
         provenance=Provenance(authority=Authority.AGENT),
     )
+
+    # Ask the verifier's own resolver, before anything is stored or signed. Whatever it would
+    # reject later (score, counts, corpus, binding) is refused here, by the same code.
+    resolution = resolve_enforced_proof(gate, proof, loader=lambda _uri: raw_report)
+    _refuse_unless(resolution.resolved, resolution.reason)
 
     store = JsonlSealStore(args.store)
     store.append(CheckResult(subject, gate))
@@ -149,7 +140,10 @@ def main() -> None:
         print(f"        --name {args.name} --kind harness_config --out harness-config.sigstore.json")
     print(f"  subject (config) sha256 : {subject_digest}")
     print(f"  == report config_sha256 : {config_sha}")
-    print(f"  enforced_proof report   : {report_digest[:16]}...  threat_class={threat_class}  ees={ees}")
+    print(
+        f"  enforced_proof report   : {report_digest[:16]}...  "
+        f"threat_class={threat_class}  ees={resolution.ees}"
+    )
 
 
 def _refuse_unless(condition: bool, why: str) -> None:
