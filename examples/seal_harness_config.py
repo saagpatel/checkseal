@@ -50,6 +50,7 @@ from checkseal.model import (
     Subject,
     SubjectKind,
     Verdict,
+    one_line,
 )
 from checkseal.seal import assemble, sign_local
 from checkseal.sign.local import load_private_signer
@@ -104,7 +105,7 @@ def main() -> None:
     _refuse_unless(args.name in (None, name), f"the report is about {name!r}, not {args.name!r}")
     as_of = report.get("generated_date") or args.as_of
     _refuse_unless(isinstance(as_of, str) and len(as_of) == 10, "no YYYY-MM-DD date; give --as-of")
-    _refuse_unless(args.as_of in (None, as_of), f"the report is from {as_of}, not {args.as_of}")
+    _refuse_unless(args.as_of in (None, as_of), f"the report is from {as_of!r}, not {args.as_of!r}")
 
     # The subject must BE the config the report measured, or the enforced claim is
     # about the wrong thing. This is the cryptographic honesty gate.
@@ -154,12 +155,12 @@ def main() -> None:
         seal = sign_local(predicate, signer, public=False)
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(seal.to_intoto_jsonl() + "\n")
-        print(f"sealed 1 enforced check for {subject.name} (T1) -> {args.out}")
+        print(f"sealed 1 enforced check for {one_line(subject.name)} (T1) -> {args.out}")
     else:
-        print(f"populated store with 1 enforced check for {subject.name} -> {args.store}")
+        print(f"populated store with 1 enforced check for {one_line(subject.name)} -> {args.store}")
         words = ["checkseal", "seal-keyless", "--store", args.store, "--subject", args.subject]
         words += [f"--name={name}", "--kind", "harness_config", "--out", "harness-config.sigstore.json"]
-        print(f"  next: {shlex.join(words)}")
+        print(f"  next: {one_line(shlex.join(words))}")
     print(f"  subject (config) sha256 : {subject_digest}")
     print(f"  == report config_sha256 : {config_sha}")
     print(
