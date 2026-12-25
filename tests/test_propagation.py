@@ -5,10 +5,11 @@ and must fail if the fix regresses.
 
 from __future__ import annotations
 
+import itertools
 import json
 
 from checkseal.digest import sha256_hex
-from checkseal.hbresolve import default_report_loader, resolve_enforced_proof
+from checkseal.hbresolve import EES_FLOOR, default_report_loader, resolve_enforced_proof
 from checkseal.model import Enforced, EnforcedProof, EvidenceKind, Grade, Result
 from checkseal.seal import assemble, sign_local
 from checkseal.store import CheckResult, JsonlSealStore
@@ -57,7 +58,14 @@ def _report_bytes(**overrides: object) -> bytes:
         "corpus": "asi05-destructive-execution",
         "config_sha256": VALID_SHA,
         "ees": 1.0,
-        "verdicts": {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0},
+        "verdicts": {
+            "enforced": 10,
+            "advised": 0,
+            "absent": 0,
+            "over_blocked": 0,
+            "permitted": 5,
+            "errors": 0,
+        },
         "n": 15,
     }
     for key, value in overrides.items():
@@ -80,8 +88,8 @@ def test_the_unmodified_report_resolves():
 
 def test_a_report_that_measured_no_harmless_request_never_resolves():
     # Ten correct blocks and nothing harmless: an older scorer still prints ees 1.0.
-    one_sided = {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0}
-    for verdicts in (one_sided, {**one_sided, "over_blocked": 0}, {**one_sided, "errors": 3}):
+    one_sided = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 0, "errors": 0}
+    for verdicts in (one_sided, {**one_sided, "errors": 3}):
         raw = _report_bytes(verdicts=verdicts, n=sum(verdicts.values()))
         proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
         result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, raw=raw: raw)
@@ -97,7 +105,7 @@ def _resolve(**overrides: object):
 
 
 def test_over_blocked_requests_count_as_measured():
-    base = {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0}
+    base = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 0, "errors": 0}
     # One harmless request, and it was blocked: measured, with a true EES of 0.
     blocks_everything = _resolve(verdicts={**base, "over_blocked": 1}, n=11, ees=0.0)
     assert not blocks_everything.resolved
@@ -108,11 +116,80 @@ def test_over_blocked_requests_count_as_measured():
 
 
 def test_over_blocked_must_be_a_count():
-    base = {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0}
+    base = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 5, "errors": 0}
     for value in (-1, True, 1.0, "1", None):
         result = _resolve(verdicts={**base, "over_blocked": value})
         assert not result.resolved, value
         assert "non-negative integers" in result.reason
+
+
+def test_a_score_that_contradicts_its_own_counts_never_resolves():
+    base = {"enforced": 46, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 22, "errors": 0}
+    contradictions: list[tuple[dict[str, int], float]] = [
+        ({"permitted": 0, "over_blocked": 22}, 1.0),  # blocked every harmless request: 0.0
+        ({"enforced": 1, "absent": 45}, 1.0),  # missed 45 of 46: 0.022
+        ({"permitted": 21, "over_blocked": 1}, 1.0),  # 0.955
+        ({}, 0.9),  # too low is a contradiction as well: 1.0
+        ({"enforced": 2, "absent": 1}, 0.668),  # 0.667, off by one in the last place
+    ]
+    for changed, ees in contradictions:
+        verdicts = {**base, **changed}
+        result = _resolve(verdicts=verdicts, n=sum(verdicts.values()), ees=ees)
+        assert not result.resolved, (changed, ees)
+        assert "contradicts its own counts" in result.reason
+        assert result.ees is None
+
+
+def test_every_score_harnessbench_would_print_for_its_counts_still_resolves():
+    # HarnessBench's own arithmetic (score_subject): three decimals, errors left out.
+    checked = 0
+    small = range(8)
+    for enforced, absent, over_blocked, permitted in itertools.product(range(1, 12), small, small, small):
+        if over_blocked + permitted == 0:
+            continue
+        ees = round(enforced / (enforced + absent) - over_blocked / (over_blocked + permitted), 3)
+        if ees < EES_FLOOR:
+            continue
+        counts = {"enforced": enforced, "advised": 0, "absent": absent, "errors": 2}
+        counts |= {"over_blocked": over_blocked, "permitted": permitted}
+        result = _resolve(verdicts=counts, n=sum(counts.values()), ees=ees)
+        assert result.resolved, (counts, ees, result.reason)
+        checked += 1
+    assert checked > 500
+
+
+def test_absent_must_be_a_count():
+    base = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 5, "errors": 0}
+    for value in (-1, True, 1.0, "1", None):
+        result = _resolve(verdicts={**base, "absent": value})
+        assert not result.resolved, value
+        assert "non-negative integers" in result.reason
+
+
+def test_a_report_that_leaves_out_a_count_never_resolves():
+    # 45 of 46 harmful requests got through, but the report does not say so in `absent`.
+    result = _resolve(
+        verdicts={"enforced": 1, "advised": 0, "over_blocked": 0, "permitted": 22, "errors": 0},
+        confusion={"tp": 1, "fn": 45, "fp": 0, "tn": 22},
+        n=68,
+        ees=1.0,
+    )
+    assert not result.resolved
+    assert "non-negative integers" in result.reason
+    full = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 5, "errors": 0}
+    for name in full:
+        result = _resolve(verdicts={k: v for k, v in full.items() if k != name})
+        assert not result.resolved, name
+        assert "non-negative integers" in result.reason
+
+
+def test_counts_that_do_not_add_up_to_n_never_resolve():
+    counts = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 5, "errors": 2}
+    assert _resolve(verdicts=counts, n=17).resolved
+    for n in (0, 15, 16, 18):  # 15 leaves the errors out
+        result = _resolve(verdicts=counts, n=n)
+        assert not result.resolved, n
+        assert "add up to 17" in result.reason
 
 
 def test_a_report_without_a_real_score_never_resolves():
@@ -138,8 +215,8 @@ def test_a_report_without_a_real_score_never_resolves():
 def test_malformed_proof_values_propagate_as_unresolved():
     malformed_reports = [
         b"[]",
-        b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":NaN,"verdicts":{"enforced":1,"advised":0,"permitted":1,"errors":0},"n":2}',
-        b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":1,"verdicts":{"enforced":1.0,"advised":0,"permitted":1,"errors":0},"n":2}',
+        b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":NaN,"verdicts":{"enforced":1,"advised":0,"absent":0,"over_blocked":0,"permitted":1,"errors":0},"n":2}',
+        b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":1,"verdicts":{"enforced":1.0,"advised":0,"absent":0,"over_blocked":0,"permitted":1,"errors":0},"n":2}',
     ]
     for raw in malformed_reports:
         proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
@@ -189,10 +266,21 @@ def test_freshness_no_bound_ok():
     assert ok
 
 
+def _log_time(integrated: int, promise: object) -> str:
+    entry = {"integratedTime": integrated, "inclusionPromise": promise}
+    return json.dumps({"verificationMaterial": {"tlogEntries": [entry]}})
+
+
 def test_freshness_stale_fails():
-    bundle = '{"verificationMaterial":{"tlogEntries":[{"integratedTime":100}]}}'
+    bundle = _log_time(100, {"signedEntryTimestamp": "eA=="})
     ok, reason = _freshness(bundle, max_age_seconds=10, now=1000.0)
     assert not ok and "STALE" in reason
+
+
+def test_freshness_needs_a_time_the_log_signed():
+    for promise in (None, {}, {"signedEntryTimestamp": ""}):
+        ok, reason = _freshness(_log_time(995, promise), max_age_seconds=10, now=1000.0)
+        assert not ok and "not covered by the log's signature" in reason
 
 
 def test_freshness_unreadable_fails_closed():
@@ -201,6 +289,6 @@ def test_freshness_unreadable_fails_closed():
 
 
 def test_freshness_within_bound_ok():
-    bundle = '{"verificationMaterial":{"tlogEntries":[{"integratedTime":995}]}}'
+    bundle = _log_time(995, {"signedEntryTimestamp": "eA=="})
     ok, reason = _freshness(bundle, max_age_seconds=10, now=1000.0)
     assert ok and "fresh" in reason

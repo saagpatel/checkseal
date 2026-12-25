@@ -80,11 +80,13 @@ verify the existing seal. With that key:
 ```bash
 PYTHONPATH=src python -m checkseal verify examples/artifacts/harness-config.intoto.jsonl \
   --subject examples/artifacts/harnessbench-semantic-clean-room.config-manifest.json \
-  --pubkey /path/to/matching-public-key.pem
+  --pubkey /path/to/matching-public-key.pem \
+  --proof-root .
 ```
 
-Run from the repo root so the report's repo-relative `enforced_proof.uri`
-resolves. For a self-contained offline check without the original key, use the
+Run from the repo root: `--proof-root .` lets the verifier open the report at its
+repo-relative `enforced_proof.uri`. Without it the enforced claim stays unproven.
+For a self-contained offline check without the original key, use the
 synthetic CLI test in [Development verification](../README.md#development-verification).
 `examples/seal_harness_config.py` can create a new demonstration seal with your
 own local key; direct its store/seal outputs to a temporary directory and keep

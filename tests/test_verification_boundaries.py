@@ -51,9 +51,11 @@ def test_stale_keyless_bundle_does_not_call_external_callbacks(tmp_path, monkeyp
     payload = load_envelope(str(seal_path)).payload
     identity = Identity(tier=SigningTier.T2, subject="ci@example", attested_authority=True)
     monkeypatch.setattr(keyless, "verify_bundle_keyless", lambda *_args, **_kwargs: (payload, identity))
+    monkeypatch.setattr(keyless, "as_sigstore_reads", lambda text: text)
     called = []
     report = verify_keyless_seal(
-        '{"verificationMaterial":{"tlogEntries":[{"integratedTime":1}]}}',
+        '{"verificationMaterial":{"tlogEntries":[{"integratedTime":1,'
+        '"inclusionPromise":{"signedEntryTimestamp":"eA=="}}]}}',
         expected_identity="ci@example",
         expected_issuer="issuer",
         subject_path=str(subject),
@@ -63,4 +65,5 @@ def test_stale_keyless_bundle_does_not_call_external_callbacks(tmp_path, monkeyp
         now=100,
     )
     assert not report.freshness_ok
+    assert "STALE" in report.freshness_reason
     assert called == []
