@@ -16,6 +16,7 @@ from checkseal.model import (
     Result,
     Subject,
     VCRError,
+    checks_pass,
 )
 from checkseal.profile import validate_n1_profile
 from checkseal.seal import assemble
@@ -178,3 +179,24 @@ def test_checks_are_sealed_only_under_the_kind_and_media_type_they_were_stored_w
     for changed in (replace(stored, kind="artifact"), replace(stored, media_type=None)):
         with pytest.raises(VCRError, match="stored"):
             assemble(store, changed)
+
+
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        ([], False),
+        (["skip"], False),
+        (["n/a", "skip"], False),
+        (["pass"], True),
+        (["pass", "skip", "n/a"], True),
+        (["pass", "fail"], False),
+        (["pass", "error"], False),
+        (["pass", "over_blocked"], False),
+    ],
+)
+def test_checks_pass_only_when_one_passed_and_none_failed(results, expected):
+    assert checks_pass(Result(r) for r in results) is expected
+
+
+def test_only_skip_and_na_did_not_run():
+    assert {r.value for r in Result if not r.did_run} == {"skip", "n/a"}
