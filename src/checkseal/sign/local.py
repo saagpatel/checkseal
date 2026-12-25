@@ -12,6 +12,7 @@ from typing import Any
 
 from ..digest import sha256_hex
 from ..dsse import Signature
+from ..files import undisturbed
 from ..model import VCRError
 from .base import Identity, SignatureVerifier, Signer, SigningTier
 
@@ -89,6 +90,7 @@ class LocalKeyVerifier(SignatureVerifier):
         return Identity(tier=SigningTier.T1, subject=self._keyid, attested_authority=False)
 
 
+@undisturbed()
 def _write_new_file(path: str, content: bytes, *, private: bool) -> None:
     """Write a new file. Never replaces one, and leaves none after a failure.
 

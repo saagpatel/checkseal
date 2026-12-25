@@ -13,9 +13,11 @@ import errno
 import os
 import re
 import shutil
+import signal
 import stat
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from collections.abc import Callable, Collection, Iterator, Mapping
@@ -152,16 +154,53 @@ def _holds(folder: str, path: str) -> bool:
     return False
 
 
+@contextmanager
+def _signals() -> Iterator[Callable[[], None]]:
+    """Signals that end a program raise here, and end it after the block. While one is dealt with, and
+    after a call of the given function, others wait; so nothing else may be waited for from then on."""
+    before: dict[int, Any] = {}
+    waiting: list[int] = []
+    holding: list[bool] = []
+
+    def arrive(number: int, frame: Any) -> None:
+        if holding or before[number] in (signal.SIG_DFL, signal.default_int_handler):
+            waiting.append(number)
+        else:
+            before[number](number, frame)  # of a program that uses this library
+        if waiting and not holding:
+            holding.append(True)
+            raise KeyboardInterrupt
+
+    try:
+        for number in {signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM), signal.SIGINT}:
+            old = signal.getsignal(number)
+            if old not in (None, signal.SIG_IGN) and threading.current_thread() is threading.main_thread():
+                before[number] = old
+                signal.signal(number, arrive)
+        yield lambda: holding.append(True)
+    finally:
+        holding.append(True)
+        for number, old in before.items():
+            signal.signal(number, old)
+        for number in sorted(waiting, key=lambda number: number == signal.SIGINT):  # it ends the loop
+            signal.raise_signal(number)
+
+
+@contextmanager
+def undisturbed(*paths: str) -> Iterator[None]:
+    """For a short block that writes these files: it takes its turn at their folders, then signals wait.
+    The order is always folders, a store, signals. So the block takes no lock itself, and must not
+    stand in one of `written_together`, which has the folders already."""
+    with _signals() as hold, _folders_locked({os.path.realpath(_folder(path)) for path in paths}):
+        hold()
+        yield
+
+
 def write_atomic(path: str, content: str | bytes) -> None:
     """Write a file as a whole or not at all."""
     data = content.encode("utf-8") if isinstance(content, str) else content
-    fd, temporary = _temporary_beside(path)
-    try:
-        _write_and_sync(fd, data)
-        os.replace(temporary, path)
-    except BaseException:
-        _remove(temporary)
-        raise
+    with written_together({path: data}):
+        pass
 
 
 def write_after(path: str, make: Callable[[], bytes]) -> None:
@@ -170,16 +209,29 @@ def write_after(path: str, make: Callable[[], bytes]) -> None:
     The temporary file is there before `make` runs. If a later step fails, the content is not
     lost: it stays in that file, which only its owner can read, or is printed whole.
     """
-    fd, temporary = _temporary_beside(path)
-    try:
-        data = make()
-    except BaseException:
-        os.close(fd)
+    fd, temporary, data, written = -1, "", None, False
+    with _signals() as hold:
+        try:
+            with undisturbed(path):  # also shows before `make` whether the folder can be locked
+                fd, temporary = _temporary_beside(path)
+            data = make()
+            _write_and_sync(fd, data)
+            written = True
+            with undisturbed(path):
+                os.replace(temporary, path)
+            hold()
+        except BaseException:
+            hold()
+            _keep_or_say(path, fd, temporary, data, written=written)
+            raise
+
+
+def _keep_or_say(path: str, fd: int, temporary: str, data: bytes | None, *, written: bool) -> None:
+    if data is None:
+        if fd >= 0:
+            os.close(fd)
         _remove(temporary)
-        raise
-    try:
-        _write_and_sync(fd, data)
-    except BaseException:
+    elif not written:
         text = data.decode("utf-8", errors="replace").rstrip("\n")
         # First print, then tidy up: on a disk that has just gone, that fails as well.
         said = _say(
@@ -188,15 +240,10 @@ def write_after(path: str, make: Callable[[], bytes]) -> None:
         )
         if said:  # else what is in the file may be all there is
             _remove(temporary)
-        raise
-    try:
-        os.replace(temporary, path)
-    except BaseException:
-        if os.path.lexists(temporary):
-            _say(f"checkseal: could not write {path}; the signed seal is in {temporary}")
-        else:  # an interrupt just after it worked
-            _say(f"checkseal: interrupted, but the signed seal is in {path}")
-        raise
+    elif os.path.lexists(temporary):
+        _say(f"checkseal: could not write {path}; the signed seal is in {temporary}")
+    else:  # an interrupt just after it worked
+        _say(f"checkseal: interrupted, but the signed seal is in {path}")
 
 
 def _temporary_beside(path: str) -> tuple[int, str]:
@@ -302,7 +349,8 @@ def _opened(path: str, mode: str) -> Iterator[tuple[IO[bytes], bool]]:
     for _attempt in range(_ATTEMPTS):
         with open(path, mode, buffering=0) as fh:
             regular = stat.S_ISREG(os.fstat(fh.fileno()).st_mode)
-            locked = regular and _lock(fh, path, writing=writing)
+            # An open file is the caller's: locking and unlocking it here could end the caller's lock.
+            locked = regular and not _DESCRIPTOR.fullmatch(path) and _lock(fh, path, writing=writing)
             try:
                 if not regular or _is_at(fh, path):
                     if writing:
@@ -403,13 +451,15 @@ def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
     places = {path: os.path.join(os.path.realpath(_folder(path)), os.path.basename(path)) for path in files}
     ready: dict[str, tuple[str, os.stat_result]] = {}
     old: dict[str, str | None] = {}
-    with _folders_locked({os.path.dirname(place) for place in places.values()}) as locked:
+    with _signals() as hold, _folders_locked({os.path.dirname(p) for p in places.values()}) as locked:
         try:
             for path, data in files.items():
-                fd, temporary = _temporary_beside(places[path])
-                ready[path] = temporary, os.fstat(fd)
+                with undisturbed():
+                    fd, temporary = _temporary_beside(places[path])
+                    ready[path] = temporary, os.fstat(fd)
                 _write_and_sync(fd, data)
             yield
+            hold()
             for path, (temporary, _made) in ready.items():
                 old[path] = _kept(places[path], f"{temporary}.old")
                 os.replace(temporary, places[path])
@@ -417,16 +467,17 @@ def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
                 if not _is_ours(places[path], ready[path][1], files[path]):
                     raise OSError(f"another program wrote {path} at the same time; run this again")
         except BaseException:
+            hold()
             for path, kept in old.items():
                 _put_back(places[path], kept, *ready[path])
             raise
         finally:
             for temporary, _made in ready.values():
                 _remove(temporary)
-    for path, kept in old.items():
-        if kept is not None:
-            _remove(kept)
-            if os.path.lexists(kept):
+        for path, kept in old.items():
+            if kept is not None:
+                _remove(kept)
+            if kept is not None and os.path.lexists(kept):
                 _say(f"checkseal: {path} is written, but its old version could not be removed: {kept}")
 
 
