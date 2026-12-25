@@ -6,8 +6,14 @@ Every command, every output, every other file it is given, and every way to name
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shlex
+import shutil
+import socket
 import stat
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -17,6 +23,7 @@ import pytest
 import checkseal.files
 import checkseal.seal
 from checkseal.__main__ import build_parser, main
+from checkseal.bundle import canonical_manifest
 from checkseal.files import append_whole
 from checkseal.model import Enforced, EnforcedProof
 from checkseal.seal import Seal
@@ -190,8 +197,6 @@ def test_no_seal_replaces_the_report_that_proves_it(tmp_path, signed, command, p
 
 @pytest.mark.parametrize("output", ["out", "manifest_out", "store"])
 def test_nothing_is_written_into_the_scanned_folder(tmp_path, output):
-    import shutil
-
     files = _files(tmp_path, "seal-skillscan")
     files["bundle"] = Path(shutil.copytree(FIXTURE_BUNDLE, tmp_path / "bundle"))
     files[output] = files["bundle"] / "SKILL.md"
@@ -357,37 +362,39 @@ def test_a_second_writer_waits_and_keeps_its_row(tmp_path, monkeypatch, existed)
     assert store.read_bytes() == (b"old\n" if existed else b"") + ROW
 
 
-@pytest.mark.parametrize("existed", [True, False])
-def test_without_locks_a_failed_write_never_takes_rows_of_another(tmp_path, monkeypatch, existed):
+@pytest.mark.parametrize("lock", ["missing", "refused"])
+@pytest.mark.parametrize("other", ["nobody", "before", "between"])
+def test_without_a_lock_nothing_is_cut_off_and_the_line_is_named(tmp_path, monkeypatch, lock, other):
     store = tmp_path / "store"
-    old = b"old\n" if existed else b""
-    if existed:
-        store.write_bytes(old)
-    monkeypatch.setattr(checkseal.files, "fcntl", None)
-    write = _half_then(lambda: append_whole(str(store), lambda: ROW))
-    monkeypatch.setattr(checkseal.files, "_write", write)
-    with pytest.raises(OSError, match=f"line {2 + existed} .*incomplete"):
-        append_whole(str(store), lambda: b"A one\nA two\n")
-    assert store.read_bytes() == old + b"A one\nA t\n" + ROW
-
-
-def test_without_locks_rows_added_before_the_failed_write_stay(tmp_path, monkeypatch):
-    store = tmp_path / "store"
-    monkeypatch.setattr(checkseal.files, "fcntl", None)
+    store.write_bytes(b"old\n")
+    if lock == "missing":
+        monkeypatch.setattr(checkseal.files, "fcntl", None)
+    else:
+        if checkseal.files.fcntl is None:
+            pytest.skip("needs file locks")
+        monkeypatch.setattr(checkseal.files.fcntl, "flock", _fail)
     real, calls = checkseal.files._write, []  # noqa: SLF001
+
+    def add_row():
+        with open(store, "ab") as fh:
+            fh.write(ROW)
 
     def write(fh, data):
         calls.append(data)
-        if len(calls) == 1:  # the size was read; now somebody else is quicker
-            with open(store, "ab") as other:
-                other.write(ROW)
-            return real(fh, data[:3])
+        if len(calls) == 1:
+            if other == "before":
+                add_row()
+            return real(fh, data[:9])
+        if other == "between":
+            add_row()
         return _fail()
 
     monkeypatch.setattr(checkseal.files, "_write", write)
-    with pytest.raises(OSError, match="no space"):
-        append_whole(str(store), lambda: b"A one\n")
-    assert store.read_bytes() == ROW
+    line = 4 if other == "before" else 3
+    with pytest.raises(OSError, match=f"line {line} may be incomplete.*no space"):
+        append_whole(str(store), lambda: b"A one\nA two\n")
+    rest = {"before": ROW + b"A one\nA t", "between": b"A one\nA t" + ROW}
+    assert store.read_bytes() == b"old\n" + rest.get(other, b"A one\nA t")
 
 
 def test_a_second_run_does_not_store_the_same_rows_again(tmp_path, capsys):
@@ -424,3 +431,79 @@ def test_two_commands_at_once_number_and_compare_rows_one_after_the_other(tmp_pa
     kept = [row.payload for row in rows]
     assert sum(new) + 4 == len(kept)
     assert kept.count(readable_payload(results[1])) == kept.count(readable_payload(results[2])) == 1
+
+
+def test_the_same_result_twice_in_one_call_is_stored_once(tmp_path):
+    store = JsonlSealStore(str(tmp_path / "store"))
+    result = CheckResult(make_subject(b"body"), make_entry())
+    assert store.append_new([result, result]) == 1
+    assert len(store.read()) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("what", ["pipe", "socket"])
+@pytest.mark.parametrize(("command", "output"), [pair for pair in OUTPUTS if pair[0] != "keygen"])
+def test_an_output_that_is_no_regular_file_is_refused_and_left(tmp_path, command, output, what, linked):
+    files = _files(tmp_path, command)
+    path = tmp_path / "p"
+    if what == "pipe":
+        os.mkfifo(path)
+    else:
+        with socket.socket(socket.AF_UNIX) as listener:
+            here = os.getcwd()
+            os.chdir(tmp_path)  # the full path is too long for a socket
+            try:
+                listener.bind("p")
+            finally:
+                os.chdir(here)
+    kind = path.stat().st_mode
+    files[output] = path
+    if linked:
+        files[output] = tmp_path / "link"
+        files[output].symlink_to(path)
+    words = _command(command, files) + (["--identity-token=x"] if command == "seal-keyless" else [])
+    # In a process of its own, with a time limit: opening a pipe can wait for ever.
+    done = subprocess.run(
+        [sys.executable, "-m", "checkseal", *words], capture_output=True, text=True, timeout=20
+    )
+    assert done.returncode == 2
+    assert "not a regular file" in done.stderr
+    assert path.stat().st_mode == kind
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_store_never_appends_to_something_else(tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    with pytest.raises(OSError, match="not a regular file"):
+        append_whole(str(tmp_path / "pipe"), lambda: ROW)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_store_can_be_read_from_a_process_substitution(tmp_path):
+    files = _files(tmp_path, "seal")
+    store = files.pop("store")
+    words = [sys.executable, "-m", "checkseal", *_command("seal", files)]
+    script = f"{shlex.join(words)} --store <(cat {shlex.quote(str(store))})"
+    for kind, code in (("artifact", 0), ("harness_config", 2)):  # its one read also checks the kind
+        done = subprocess.run(["bash", "-c", f"{script} --kind {kind}"], capture_output=True, timeout=20)
+        assert done.returncode == code, done.stderr
+
+
+@pytest.mark.parametrize("through_link", [False, True])
+def test_a_store_that_is_a_scanned_file_under_another_name_is_refused(tmp_path, through_link):
+    files = _files(tmp_path, "seal-skillscan")
+    files["bundle"] = Path(shutil.copytree(FIXTURE_BUNDLE, tmp_path / "bundle"))
+    inside = files["bundle"] / "log.jsonl"
+    inside.write_bytes(b"")  # an empty store, and a scanned file
+    digest = canonical_manifest(files["bundle"])[1]
+    subject = {**json.loads(make_report())["subject"], "digest": digest}
+    files["report"].write_bytes(make_report(subject=subject))
+    files["store"].unlink()
+    files["store"].hardlink_to(inside)
+    if through_link:
+        (tmp_path / "link").symlink_to(files["store"])
+        files["store"] = tmp_path / "link"
+    before = _snapshot(tmp_path)
+    assert main(_command("seal-skillscan", files)) == 2
+    assert _snapshot(tmp_path) == before

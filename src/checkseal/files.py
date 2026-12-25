@@ -27,7 +27,8 @@ def check_outputs(outputs: Mapping[str, str | None], inputs: Mapping[str, str | 
     """Raise OSError or ValueError unless every output is a writable file of its own.
 
     Both map an option name, for the message, to its path; None means the option was not given.
-    An input may be a folder; then no output may lie inside it.
+    An input may be a folder; then no output may lie inside it, or be a file in it under
+    another name (a hard link).
     """
     given = [(option, path) for option, path in outputs.items() if path is not None]
     for option, path in given:
@@ -37,7 +38,7 @@ def check_outputs(outputs: Mapping[str, str | None], inputs: Mapping[str, str | 
         for other, other_path in given[index + 1 :] + others:
             if _same_file(path, other_path):
                 raise ValueError(f"{option} and {other} are the same file: {path!r}")
-            if os.path.isdir(other_path) and _is_inside(path, other_path):
+            if os.path.isdir(other_path) and (_is_inside(path, other_path) or _holds(other_path, path)):
                 raise ValueError(f"{option} lies inside the folder given with {other}: {path!r}")
 
 
@@ -51,10 +52,11 @@ def _check_writable(option: str, path: str) -> None:
     if not os.path.isdir(folder):
         raise FileNotFoundError(errno.ENOENT, f"the folder for {option} does not exist", folder)
     try:
-        mode = os.lstat(path).st_mode  # also refuses a name that is too long
+        linked = stat.S_ISLNK(os.lstat(path).st_mode)  # also refuses a name that is too long
     except FileNotFoundError:
         return
-    if stat.S_ISREG(mode):
+    _refuse_special(option, path)
+    if not linked:
         # A locked (immutable) file refuses this with EPERM. A read-only file (EACCES) can
         # still be replaced, except on Windows.
         try:
@@ -62,6 +64,12 @@ def _check_writable(option: str, path: str) -> None:
         except OSError as exc:
             if exc.errno == errno.EPERM or os.name == "nt":
                 raise PermissionError(exc.errno, f"{option} is locked", path) from exc
+
+
+def _refuse_special(what: str, path: str) -> None:
+    """A pipe, socket or device is never replaced, and never opened: that could wait for ever."""
+    if os.path.exists(path) and not os.path.isfile(path):
+        raise OSError(errno.EINVAL, f"{what} is not a regular file", path)
 
 
 def _folder(path: str) -> str:
@@ -99,6 +107,17 @@ def _is_inside(path: str, folder: str) -> bool:
             if parent == current:
                 break
             current = parent
+    return False
+
+
+def _holds(folder: str, path: str) -> bool:
+    """Whether a file somewhere in the folder is the same file as `path`."""
+    if not os.path.exists(path):
+        return False
+    wanted = os.stat(path)
+    for parent, _folders, names in os.walk(folder):
+        if any(os.path.samestat(wanted, os.lstat(os.path.join(parent, name))) for name in names):
+            return True
     return False
 
 
@@ -165,15 +184,17 @@ def _remove(path: str) -> None:
 
 
 def append_whole(path: str, make: Callable[[], bytes]) -> None:
-    """Append complete lines, all or none, without touching what others append meanwhile.
+    """Append complete lines, without touching what others append meanwhile.
 
     The file is locked where the system can do that. `make` runs under the lock and returns
     the lines, so what it reads from the file is still true when they are written. After a
-    failure our own bytes are cut off again, but only if they are still the end of the file.
+    failure our own bytes are cut off again, so it is all or none. Without a lock they stay,
+    because cutting could take another writer's lines, and the error names the incomplete one.
     The file is never removed.
     """
+    _refuse_special("the store", path)
     with open(path, "ab+", buffering=0) as fh:
-        _lock(fh)
+        locked = _lock(fh)
         data = make()
         size = fh.seek(0, os.SEEK_END)
         # An editor may have dropped the last line end; two records on one line are unreadable.
@@ -186,7 +207,7 @@ def append_whole(path: str, make: Callable[[], bytes]) -> None:
             while written < len(data):
                 written += _write(fh, data[written:])
         except BaseException as exc:
-            _cut_back(fh, path, size, data[:written], exc)
+            _cut_back(fh, path, size, data[:written], exc, locked=locked)
             raise
 
 
@@ -194,16 +215,20 @@ def _write(fh: IO[bytes], data: bytes) -> int:
     return fh.write(data)
 
 
-def _lock(fh: IO[bytes]) -> None:
-    """Wait for other writers. Released on closing. Without locks (Windows, some network disks) go on."""
-    if fcntl is not None:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-        except OSError:
-            pass
+def _lock(fh: IO[bytes]) -> bool:
+    """Wait for other writers. Released on closing. False without locks (Windows, some network disks)."""
+    if fcntl is None:
+        return False
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+    except OSError:
+        return False
+    return True
 
 
-def _cut_back(fh: IO[bytes], path: str, size: int, ours: bytes, cause: BaseException) -> None:
+def _cut_back(
+    fh: IO[bytes], path: str, size: int, ours: bytes, cause: BaseException, *, locked: bool
+) -> None:
     if not ours:
         return
     line = "the last line"
@@ -211,7 +236,7 @@ def _cut_back(fh: IO[bytes], path: str, size: int, ours: bytes, cause: BaseExcep
         end = fh.seek(0, os.SEEK_END)
         fh.seek(size)
         added = fh.read(end - size)
-        if added.endswith(ours):
+        if locked and added.endswith(ours):  # a writer that ignores the lock may have added more
             fh.truncate(end - len(ours))
             return
         fh.seek(0)
