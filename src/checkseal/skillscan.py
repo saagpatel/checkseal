@@ -77,9 +77,12 @@ def parse_report(report_bytes: bytes) -> dict[str, Any]:
     checks = d.get("checks")
     _require(isinstance(checks, list) and len(checks) >= 1, "report.checks: non-empty list")
     assert isinstance(checks, list)
+    seen: set[str] = set()
     for c in checks:
         _require(isinstance(c, dict), "report check: must be an object")
-        _str(c.get("id"), "report check.id")
+        cid = _str(c.get("id"), "report check.id")
+        _require(cid not in seen, f"report check {cid!r} is listed more than once")
+        seen.add(cid)
         result = _str(c.get("result"), "report check.result")
         _require(
             result in _RESULTS,
@@ -130,6 +133,11 @@ def derive_subject(report: dict[str, Any], bundle_path: str | Path) -> tuple[Sub
         )
         manifest_bytes, live = canonical_manifest(path)
     elif path.is_file():
+        _require(
+            media_type != BUNDLE_MANIFEST_MEDIA_TYPE,
+            f"media_type {BUNDLE_MANIFEST_MEDIA_TYPE!r} is only for a directory; "
+            f"{path} is a file and needs its own media type",
+        )
         live = archive_digest(path)
     else:
         raise VCRError(f"bundle path does not exist: {path}")

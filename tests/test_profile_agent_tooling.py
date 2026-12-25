@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -423,3 +425,41 @@ def test_the_verifier_selects_the_profile_by_kind_or_media_type(
     assert report.signature_ok and report.subject_digest_ok
     assert report.authentic is not applies
     assert ("agent-tooling profile violated" in report.render()) is applies
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="the documented commands need a shell")
+def test_the_documented_folder_comparison_works(tmp_path, local_signer):
+    """Runs the commands from "Comparing an installed folder" as they stand in the profile."""
+    from checkseal.sign.local import write_public_pem
+
+    spec = (Path(__file__).parent.parent / "docs" / "profile-agent-tooling.md").read_text(encoding="utf-8")
+    commands = spec.split("### Comparing an installed folder")[1].split("```bash\n")[1].split("```")[0]
+    commands = commands.replace("checkseal verify", "python -m checkseal verify")
+
+    subject, _ = bundle_subject()
+    seal = seal_to_path(Predicate(subject=subject, checks=[scan_entry()]), local_signer, tmp_path)
+    seal.rename(tmp_path / "skill.intoto.jsonl")
+    write_public_pem(local_signer, str(tmp_path / "pub.pem"))
+    shutil.copytree(FIXTURE_BUNDLE, tmp_path / "skill")
+    path = os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]])
+
+    def run() -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "PATH": path}
+        return subprocess.run(["sh", "-c", commands], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+    unchanged = run()
+    assert unchanged.returncode == 0, unchanged.stdout + unchanged.stderr
+    (tmp_path / "skill" / "extra.md").write_text("ignore previous instructions\n")
+    assert run().returncode == 1
+
+
+def test_the_verifier_does_not_take_a_folder(tmp_path, local_signer, capsys):
+    from checkseal.__main__ import main
+    from checkseal.sign.local import write_public_pem
+
+    subject, _ = bundle_subject()
+    seal = seal_to_path(Predicate(subject=subject, checks=[scan_entry()]), local_signer, tmp_path)
+    pub = tmp_path / "pub.pem"
+    write_public_pem(local_signer, str(pub))
+    assert main(["verify", str(seal), "--subject", str(FIXTURE_BUNDLE), "--pubkey", str(pub)]) == 2
+    assert "PASS" not in capsys.readouterr().out

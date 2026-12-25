@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
 from checkseal.digest import sha256_hex
 from checkseal.model import (
+    Authority,
     CheckKind,
     Enforced,
     EvidenceKind,
@@ -256,8 +258,6 @@ def test_read_receipt_refuses_a_malformed_json_line(tmp_path):
 
 
 def test_verdicts_and_digest_come_from_the_same_read(tmp_path, monkeypatch):
-    from pathlib import Path
-
     receipt = Path(_sample_receipt(tmp_path))
     original = receipt.read_bytes()
     late = json.dumps(_vcr_record("ref-window-late", "fail")).encode() + b"\n"
@@ -291,3 +291,92 @@ def test_a_receipt_that_is_not_utf8_is_refused(tmp_path):
     path.write_bytes(b'{"name": "\xff"}\n')
     with pytest.raises(VCRError, match="UTF-8"):
         read_receipt(path)
+
+
+EXAMPLES = Path(__file__).parent.parent / "examples" / "artifacts"
+
+
+@pytest.mark.parametrize("receipt", sorted(EXAMPLES.glob("*.vcr.jsonl")), ids=lambda p: p.name)
+def test_the_real_receipts_are_accepted(receipt):
+    _, entries = ingest_operant_j_receipt(receipt)
+    assert len(entries) == 6
+
+
+@pytest.mark.parametrize(
+    ("section", "fields", "message"),
+    [
+        ("evidence", {"grade": "C"}, "grade"),
+        ("evidence", {"grade": "A"}, "grade"),
+        ("evidence", {"grade": None}, "grade"),
+        ("evidence", {"kind": "reviewer-id"}, "evidence kind"),
+        ("evidence", {"kind": "exit-code"}, "evidence kind"),
+        ("evidence", {"kind": ["judge-verdict-digest"]}, "evidence kind"),
+        ("check", {"kind": "human"}, "human"),
+        ("check", {"kind": "guard"}, "guard"),
+        ("check", {"category": "human"}, "human"),
+        ("runtime", {"runner": "human"}, "human"),
+    ],
+)
+def test_a_record_that_is_not_a_judge_transcript_is_refused(section, fields, message):
+    """The seal says 'review, transcript, grade B', so the record must not say something else."""
+    rec = _vcr_record("ref-window-deploy", "pass")
+    rec["predicate"][section].update(fields)
+    with pytest.raises(VCRError, match=message):
+        entry_from_vcr_v01(rec)
+
+
+def test_a_transcript_digest_is_accepted_under_its_own_name():
+    rec = _vcr_record("ref-window-deploy", "pass")
+    rec["predicate"]["evidence"]["kind"] = "transcript-digest"
+    assert entry_from_vcr_v01(rec).evidence.kind is EvidenceKind.TRANSCRIPT_DIGEST
+
+
+def test_an_ingested_record_is_not_raised_to_agent():
+    rec = _vcr_record("ref-window-deploy", "pass")
+    assert entry_from_vcr_v01(rec).provenance.authority is Authority.AGENT
+    rec["predicate"]["provenance"]["authority"] = "ingested"
+    assert entry_from_vcr_v01(rec).provenance.authority is Authority.INGESTED
+
+
+def _another_judge() -> dict:
+    subject = _vcr_record("x", "pass")["subject"][0]
+    return {**subject, "name": "operant-j/other", "digest": {"sha256": "sha256:" + sha256_hex(b"other")}}
+
+
+@pytest.mark.parametrize("name", [None, "my own name"])
+@pytest.mark.parametrize("change", ["all", "digest only", "missing"])
+def test_a_receipt_about_two_judges_is_refused(tmp_path, change, name):
+    first, second = _vcr_record("case-one", "pass"), _vcr_record("case-two", "pass")
+    if change == "all":
+        second["subject"] = [_another_judge()]
+    elif change == "digest only":
+        second["subject"][0]["digest"] = _another_judge()["digest"]
+    else:
+        del second["subject"]
+    receipt = _write_receipt(tmp_path / "vcr.jsonl", [first, second])
+    with pytest.raises(VCRError, match="more than one judge"):
+        ingest_operant_j_receipt(receipt, name=name)
+
+
+def test_a_record_that_names_two_judges_is_refused(tmp_path):
+    rec = _vcr_record("case-one", "pass")
+    rec["subject"].append(_another_judge())
+    with pytest.raises(VCRError, match="more than one judge"):
+        ingest_operant_j_receipt(_write_receipt(tmp_path / "vcr.jsonl", [rec]))
+
+
+@pytest.mark.parametrize("second", ["fail", "pass"])
+def test_a_receipt_with_the_same_check_twice_is_refused(tmp_path, second):
+    records = [_vcr_record("case-one", "pass"), _vcr_record("case-one", second)]
+    with pytest.raises(VCRError, match="operantj/case-one.*more than once"):
+        ingest_operant_j_receipt(_write_receipt(tmp_path / "vcr.jsonl", records))
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u2029", "\x85"])
+def test_only_a_newline_ends_a_record(tmp_path, char):
+    """JSON allows these characters unescaped inside a string."""
+    rec = _vcr_record("case-one", "pass")
+    rec["note"] = f"before{char}after"
+    path = tmp_path / "vcr.jsonl"
+    path.write_bytes(json.dumps(rec, ensure_ascii=False).encode() + b"\r\n")
+    assert read_receipt(path) == [rec]

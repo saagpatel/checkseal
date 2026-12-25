@@ -64,8 +64,8 @@ def validate_agent_tooling_profile(predicate: Predicate, *, public: bool) -> Non
         )
     if subject.media_type is None:
         raise VCRError(
-            "agent-tooling: subject.mediaType is mandatory — it tells the verifier how "
-            f"to recompute identity ({BUNDLE_MANIFEST_MEDIA_TYPE!r} means the canonical "
+            "agent-tooling: subject.mediaType is mandatory — it says which bytes the "
+            f"digest covers ({BUNDLE_MANIFEST_MEDIA_TYPE!r} means the canonical "
             "bundle manifest; anything else means the raw bytes of the named artifact)"
         )
 
