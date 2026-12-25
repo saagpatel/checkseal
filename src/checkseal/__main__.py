@@ -53,10 +53,16 @@ def _write_atomic(path: str, content: str | bytes) -> None:
 def _cmd_keygen(args: argparse.Namespace) -> int:
     from .sign.local import LocalKeySigner, write_private_pem, write_public_pem
 
+    if args.pub and os.path.realpath(args.pub) == os.path.realpath(args.out):
+        raise ValueError("--out and --pub must be different files")
     signer = LocalKeySigner.generate()
     write_private_pem(signer, args.out)
     if args.pub:
-        write_public_pem(signer, args.pub)
+        try:
+            write_public_pem(signer, args.pub)
+        except BaseException:
+            os.unlink(args.out)  # brand new and unused; left behind it would block a second try
+            raise
     print(f"wrote T1 private key {args.out} (keyid {signer.keyid})")
     return 0
 

@@ -86,6 +86,11 @@ class LocalKeyVerifier(SignatureVerifier):
 
 
 def write_private_pem(signer: LocalKeySigner, path: str) -> None:
+    """Write the private key to a new file. Never replaces one, and leaves none after a failure.
+
+    On Unix the file is mode 600 from the moment it exists. Windows has no such mode: there
+    the file gets the permissions of its folder.
+    """
     import os
 
     from cryptography.hazmat.primitives import serialization
@@ -95,15 +100,23 @@ def write_private_pem(signer: LocalKeySigner, path: str) -> None:
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     )
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    # O_BINARY exists only on Windows, which otherwise rewrites the line ends.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        # A umask can only take bits away from 600; this puts the owner's own back.
+        # Windows has no fchmod before Python 3.13.
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb") as fh:
             fd = -1
             fh.write(pem)
-    finally:
+    except BaseException:
+        # Close first: Windows cannot delete an open file.
         if fd >= 0:
             os.close(fd)
+        os.unlink(path)
+        raise
 
 
 def load_private_signer(path: str) -> LocalKeySigner:
