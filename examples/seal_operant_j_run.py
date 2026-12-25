@@ -17,15 +17,15 @@ any enforcement, so a judge run cannot masquerade as a gate.
 from __future__ import annotations
 
 import argparse
-import os
 import shlex
+
+from new_store import create_store
 
 from checkseal.files import check_outputs
 from checkseal.model import one_line
 from checkseal.operantj import ingest_operant_j_receipt
 from checkseal.seal import assemble, sign_local
 from checkseal.sign.local import load_private_signer
-from checkseal.store import CheckResult, JsonlSealStore
 
 
 def main() -> None:
@@ -44,18 +44,11 @@ def main() -> None:
         raise SystemExit(
             "--key and --out must be given together (T1 demo) or both omitted (store-only for CI T2)"
         )
-    if os.path.exists(args.store):
-        raise SystemExit(
-            f"--store {args.store} already exists; use a fresh path. The store is append-only, "
-            "so reusing it would double the sealed checks."
-        )
 
     subject, entries = ingest_operant_j_receipt(args.receipt, name=args.name)
     shown = one_line(subject.name)
     signer = load_private_signer(args.key) if args.key else None  # before anything is stored
-    store = JsonlSealStore(args.store)
-    for entry in entries:
-        store.append(CheckResult(subject, entry))
+    store = create_store(args.store, subject, entries)
 
     if signer is not None:
         predicate = assemble(store, subject)

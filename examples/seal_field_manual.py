@@ -25,6 +25,8 @@ from __future__ import annotations
 import argparse
 import json
 
+from new_store import create_store
+
 from checkseal.digest import sha256_file, sha256_hex
 from checkseal.files import check_outputs
 from checkseal.model import (
@@ -45,7 +47,6 @@ from checkseal.model import (
 )
 from checkseal.seal import sign_local
 from checkseal.sign.local import load_private_signer
-from checkseal.store import CheckResult, JsonlSealStore
 
 # The record behind examples/artifacts/field-manual.intoto.jsonl.
 REVIEWED_RIGHTS_SHA256 = "15831be752812348006b304bb986278756107ad7400299d7d1c35aa13526b454"
@@ -108,9 +109,7 @@ def main() -> None:
         provenance=Provenance(authority=Authority.OPERATOR),
     )
 
-    store = JsonlSealStore(args.store)
-    store.append(CheckResult(subject, rights_gate))
-    store.append(CheckResult(subject, provenance))
+    store = create_store(args.store, subject, [rights_gate, provenance])
 
     from checkseal.seal import assemble
 

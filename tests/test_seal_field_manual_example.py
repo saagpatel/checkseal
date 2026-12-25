@@ -27,6 +27,7 @@ def _record(**changes: object) -> bytes:
 def _seal(tmp_path: Path, monkeypatch, rights: bytes, reviewed: bytes | None = None) -> Path:
     spec = importlib.util.spec_from_file_location("fm", ROOT / "examples" / "seal_field_manual.py")
     assert spec is not None and spec.loader is not None
+    monkeypatch.syspath_prepend(ROOT / "examples")  # as when the script is run
     example = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(example)
     if reviewed is not None:
