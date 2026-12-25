@@ -22,12 +22,13 @@ real fleet. Both satisfy ``SealStore``.
 from __future__ import annotations
 
 import json
-import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from .digest import canonical_bytes
+from .files import append_whole
 from .json_utils import loads_unique_json
 from .model import Authority, CheckEntry, Subject, VCRError, _require
 
@@ -126,6 +127,17 @@ def _read_row(line: str, where: str) -> T0Record:
         raise VCRError(f"{where} is not a store record: {exc}") from exc
 
 
+def _line(rid: int, result: CheckResult, *, durable: bool) -> bytes:
+    row = {
+        "id": rid,
+        "payload": readable_payload(result),
+        "source_trust": result.entry.provenance.authority.value,
+        "durable": durable,
+        "created_at": result.entry.runtime.ran_at,
+    }
+    return json.dumps(row, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
 class JsonlSealStore(SealStore):
     """A single-file append-only JSONL store. stdlib only."""
 
@@ -133,24 +145,23 @@ class JsonlSealStore(SealStore):
         self._path = path
 
     def append(self, result: CheckResult, *, durable: bool = True) -> int:
-        payload = readable_payload(result)
         rid = self._next_id()
-        row = {
-            "id": rid,
-            "payload": payload,
-            "source_trust": result.entry.provenance.authority.value,
-            "durable": durable,
-            "created_at": result.entry.runtime.ran_at,
-        }
-        line = json.dumps(row, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
-        with open(self._path, "ab+") as fh:
-            # An editor may have dropped the last line end; two records on one line are unreadable.
-            if fh.seek(0, os.SEEK_END) > 0:
-                fh.seek(-1, os.SEEK_END)
-                if fh.read(1) != b"\n":
-                    line = b"\n" + line
-            fh.write(line)
+        append_whole(self._path, _line(rid, result, durable=durable))
         return rid
+
+    def append_new(self, results: Iterable[CheckResult]) -> int:
+        """Store the results that are not there yet, all in one write. Returns how many were new.
+
+        For a command that may be run again: the store only grows, and a check stored twice
+        would be sealed twice.
+        """
+        first = self._next_id()
+        known = {row.payload for row in self.read()}
+        new = [result for result in results if readable_payload(result) not in known]
+        if new:
+            lines = [_line(first + i, result, durable=True) for i, result in enumerate(new)]
+            append_whole(self._path, b"".join(lines))
+        return len(new)
 
     def _numbered(self) -> list[tuple[str, T0Record]]:
         """Every row, with the place to name in an error."""

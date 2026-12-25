@@ -230,3 +230,32 @@ def test_an_unusable_key_stops_a_scan_before_anything_is_written(tmp_path):
     before = _snapshot(tmp_path)
     assert main(_command("seal-skillscan", files)) == 2
     assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("existed", [True, False])
+def test_a_half_failed_store_write_is_taken_back(tmp_path, monkeypatch, existed):
+    files = _files(tmp_path, "seal-skillscan")
+    if not existed:
+        files["store"].unlink()
+    before = files["store"].read_bytes() if existed else None
+
+    def half(fh, data):
+        fh.write(data[: len(data) * 3 // 4])  # all of the first row, part of the second
+        raise OSError("no space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkseal.files, "_write_all", half)
+        assert main(_command("seal-skillscan", files)) == 2
+    assert (files["store"].read_bytes() if files["store"].exists() else None) == before
+    assert main(_command("seal-skillscan", files)) == 0
+    assert len(JsonlSealStore(str(files["store"])).read()) == 2 + existed
+
+
+def test_a_second_run_does_not_store_the_same_rows_again(tmp_path, capsys):
+    files = _files(tmp_path, "seal-skillscan")
+    assert main(_command("seal-skillscan", files)) == 0
+    assert "already" not in capsys.readouterr().out
+    stored = files["store"].read_bytes()
+    assert main(_command("seal-skillscan", files)) == 0
+    assert files["store"].read_bytes() == stored
+    assert "2 of 2 were already in the store" in capsys.readouterr().out

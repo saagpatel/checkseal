@@ -2,7 +2,7 @@
 
 ``check_outputs`` runs once per command, before anything is written or signed: no output may
 be a file the command also reads or writes, and each must be writable. ``atomic_output`` then
-writes a file as a whole or not at all.
+writes a file as a whole or not at all, and ``append_whole`` adds to one in the same way.
 """
 
 from __future__ import annotations
@@ -124,3 +124,29 @@ def atomic_output(path: str, *, keep: bool = False) -> Iterator[IO[bytes]]:
 def write_atomic(path: str, content: str | bytes) -> None:
     with atomic_output(path) as fh:
         fh.write(content.encode("utf-8") if isinstance(content, str) else content)
+
+
+def append_whole(path: str, data: bytes) -> None:
+    """Append complete lines, all or none: after a failure the file is as it was."""
+    existed = os.path.exists(path)
+    with open(path, "ab+", buffering=0) as fh:
+        size = fh.seek(0, os.SEEK_END)
+        try:
+            # An editor may have dropped the last line end; two records on one line are unreadable.
+            if size > 0:
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    data = b"\n" + data
+            _write_all(fh, data)
+        except BaseException:
+            fh.truncate(size)
+            if not existed:
+                fh.close()
+                os.unlink(path)
+            raise
+
+
+def _write_all(fh: IO[bytes], data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[fh.write(view) :]

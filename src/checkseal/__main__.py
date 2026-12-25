@@ -218,8 +218,9 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
             )
         done.append("For a public T2 seal use seal-keyless with the same options, but without --key.")
 
-    for entry in seed.predicate.checks:
-        store.append(CheckResult(subject, entry))
+    new = store.append_new(CheckResult(subject, entry) for entry in seed.predicate.checks)
+    if new < n:
+        done.append(f"{n - new} of {n} were already in the store and were not stored again")
     print("\n".join(done))
     return 0
 
