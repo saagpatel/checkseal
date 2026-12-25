@@ -1,7 +1,7 @@
 # skillscan-report/v1 — the scanner→sealer contract
 
 The interchange format between a review-time agent-tooling scanner (reference emitter:
-`mcp-audit skillscan`) and CheckSeal's `seal-skillscan` command. The two tools share **no code**;
+`mcp-audit skills scan`) and CheckSeal's `seal-skillscan` command. The two tools share **no code**;
 they agree on this JSON contract and on the subject-identity rules of the
 [agent-tooling profile](profile-agent-tooling.md). The sealer treats the report as **untrusted
 input**: it re-derives the subject identity from the bundle bytes itself and refuses to seal a
