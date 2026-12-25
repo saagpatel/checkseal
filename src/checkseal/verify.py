@@ -40,7 +40,6 @@ from .model import (
     VCRError,
     checks_pass,
     one_line,
-    plain_text,
 )
 from .profile import check_config_is_subject
 from .sign.base import Identity, SignatureVerifier, SigningTier
@@ -332,7 +331,7 @@ def verify_local_seal(
     )
 
     return VerificationReport(
-        tier=(plain_text(identity.tier) if identity else "T1"),
+        tier=(str(getattr(identity.tier, "value", identity.tier)) if identity else "T1"),
         subject_digest_ok=subject_ok,
         subject_reason=subject_reason,
         signature_ok=sig_ok,

@@ -163,7 +163,9 @@ def _digest_set(d: Any, ctx: str) -> str:
 
 def plain_text(word: object) -> str:
     """The text of an enum member, also of the caller's own enum, or of a text that stands for one."""
-    return str(getattr(word, "value", word))
+    text = getattr(word, "value", word)
+    _require(isinstance(text, str), f"expected text or an enum of texts, not {type(text).__name__}")
+    return str(text)
 
 
 def one_line(text: object) -> str:

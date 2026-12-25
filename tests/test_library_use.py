@@ -186,3 +186,12 @@ def test_an_empty_identity_token_is_refused(tmp_path, monkeypatch, token):
     command = ["seal-keyless", "--store", str(tmp_path / "t0"), "--subject", str(tmp_path / "a"), "--name=n"]
     assert main([*command, f"--identity-token={token}", "--out", str(tmp_path / "out")]) == 2
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("kind", [None, 5, True, ["artifact"]])
+def test_a_kind_that_is_no_text_is_refused_not_spelled_out(tmp_path, local_signer, kind):
+    subject = replace(make_subject(b"body"), kind=kind)
+    with pytest.raises(VCRError):
+        JsonlSealStore(tmp_path / "s").append(CheckResult(subject, _entry()))
+    with pytest.raises(VCRError):
+        sign_local(Predicate(subject=subject, checks=[_entry()]), local_signer)
