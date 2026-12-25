@@ -12,6 +12,7 @@ OIDC credential); this CLI covers the offline T1 path end to end.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import shlex
 import sys
@@ -56,6 +57,8 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
 
     if args.pub and os.path.realpath(args.pub) == os.path.realpath(args.out):
         raise ValueError("--out and --pub must be different files")
+    if args.pub and os.path.lexists(args.pub):
+        raise FileExistsError(errno.EEXIST, "not overwriting an existing file", args.pub)
     signer = LocalKeySigner.generate()
     write_private_pem(signer, args.out)
     if args.pub:
