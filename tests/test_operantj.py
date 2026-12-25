@@ -253,3 +253,41 @@ def test_read_receipt_refuses_a_malformed_json_line(tmp_path):
     p.write_text('{"ok": true}\nnot json\n', encoding="utf-8")
     with pytest.raises(VCRError, match="malformed JSON"):
         read_receipt(str(p))
+
+
+def test_verdicts_and_digest_come_from_the_same_read(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    receipt = Path(_sample_receipt(tmp_path))
+    original = receipt.read_bytes()
+    late = json.dumps(_vcr_record("ref-window-late", "fail")).encode() + b"\n"
+
+    def then_append(read):
+        def wrapped(self, *args, **kwargs):
+            content = read(self, *args, **kwargs)
+            with open(self, "ab") as fh:
+                fh.write(late)
+            return content
+
+        return wrapped
+
+    monkeypatch.setattr(Path, "read_text", then_append(Path.read_text))
+    monkeypatch.setattr(Path, "read_bytes", then_append(Path.read_bytes))
+    subject, entries = ingest_operant_j_receipt(receipt)
+    assert len(entries) == 3
+    assert subject.digest == sha256_hex(original)
+
+
+def test_a_receipt_that_gives_a_result_twice_is_refused(tmp_path):
+    line = json.dumps(_vcr_record("ref-window-deploy", "pass"))
+    path = tmp_path / "vcr.jsonl"
+    path.write_text(line.replace('"result": "pass"', '"result": "fail", "result": "pass"') + "\n")
+    with pytest.raises(VCRError, match="line 1"):
+        read_receipt(path)
+
+
+def test_a_receipt_that_is_not_utf8_is_refused(tmp_path):
+    path = tmp_path / "vcr.jsonl"
+    path.write_bytes(b'{"name": "\xff"}\n')
+    with pytest.raises(VCRError, match="UTF-8"):
+        read_receipt(path)

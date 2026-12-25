@@ -23,7 +23,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .digest import sha256_file
+from .digest import sha256_hex
+from .json_utils import loads_unique_json
 from .model import (
     Authority,
     CheckEntry,
@@ -136,14 +137,22 @@ def read_receipt(receipt_path: str | Path) -> list[dict[str, Any]]:
     A bad JSON line or a non-object record raises VCRError (not a bare JSONDecodeError),
     so callers see the module's single failure type.
     """
+    return _parse_receipt(Path(receipt_path).read_bytes(), receipt_path)
+
+
+def _parse_receipt(raw: bytes, receipt_path: str | Path) -> list[dict[str, Any]]:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise VCRError(f"{receipt_path} is not valid UTF-8: {exc}") from exc
     records: list[dict[str, Any]] = []
-    for lineno, line in enumerate(Path(receipt_path).read_text(encoding="utf-8").splitlines(), 1):
+    for lineno, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line:
             continue
         try:
-            rec = json.loads(line)
-        except json.JSONDecodeError as exc:
+            rec = loads_unique_json(line)
+        except (VCRError, json.JSONDecodeError) as exc:
             raise VCRError(f"malformed JSON on line {lineno} of {receipt_path}: {exc}") from exc
         if not isinstance(rec, dict):
             raise VCRError(f"line {lineno} of {receipt_path} is not a JSON object")
@@ -166,7 +175,10 @@ def ingest_operant_j_receipt(
     altering the receipt breaks the subject digest at verify time. ``name`` defaults to
     the judge identity recorded in the receipt's first record.
     """
-    records = read_receipt(receipt_path)
+    # One read for both, so the digest always belongs to the results that are sealed,
+    # even when something writes to the file meanwhile.
+    raw = Path(receipt_path).read_bytes()
+    records = _parse_receipt(raw, receipt_path)
     entries = [entry_from_vcr_v01(r, runner=runner) for r in records]
     if name is None:
         subj0 = records[0].get("subject")
@@ -178,7 +190,7 @@ def ingest_operant_j_receipt(
             "kind": SubjectKind.ARTIFACT.value,
             "name": name,
             "mediaType": _SUBJECT_MEDIA_TYPE,
-            "digest": {"sha256": sha256_file(str(receipt_path))},
+            "digest": {"sha256": sha256_hex(raw)},
         }
     )
     return subject, entries

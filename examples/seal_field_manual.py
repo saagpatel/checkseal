@@ -57,7 +57,11 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
-    rights = json.load(open(args.rights, encoding="utf-8"))
+    # Read once, so the evidence digest belongs to the record that was checked.
+    with open(args.rights, "rb") as fh:
+        rights_raw = fh.read()
+    rights = json.loads(rights_raw)
+    rights_digest = sha256_hex(rights_raw)
     as_of = str(rights.get("as_of", "2026-08-05"))
     ledger_sha = rights["upstream_evidence"]["ledger_sha256"]
     # Sanity: the rights record must actually be about this artifact.
@@ -73,7 +77,7 @@ def main() -> None:
     rights_gate = CheckEntry(
         check=Check(id="review/rights-gate", kind=CheckKind.HUMAN, version="v2"),
         verdict=Verdict_pass(),  # publication AUTHORIZED, MIT, operator consent recorded
-        evidence=Evidence(kind=EvidenceKind.LOG_DIGEST, grade=Grade_B(), digest=sha256_file(args.rights)),
+        evidence=Evidence(kind=EvidenceKind.LOG_DIGEST, grade=Grade_B(), digest=rights_digest),
         runtime=Runtime(ran_at=as_of + "T00:00:00Z", runner=Runner.HUMAN),
         provenance=Provenance(authority=Authority.OPERATOR),
     )
@@ -97,9 +101,7 @@ def main() -> None:
     with open(args.out, "w", encoding="utf-8") as fh:
         fh.write(seal.to_intoto_jsonl() + "\n")
     print(f"sealed {len(predicate.checks)} real checks for {name_of(subject)} -> {args.out}")
-    print(
-        f"subject sha256 {subject_digest[:16]}...  rights digest {sha256_hex(open(args.rights, 'rb').read())[:16]}..."
-    )
+    print(f"subject sha256 {subject_digest[:16]}...  rights digest {rights_digest[:16]}...")
 
 
 def name_of(s: Subject) -> str:

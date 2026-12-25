@@ -36,7 +36,7 @@ Compared with 0.1.1.
 
 - `checkseal seal-skillscan` seals the result of a scan of agent tooling. It works out the subject's identity from the files itself and refuses a report that does not match. It also refuses a report that contradicts itself, such as a `pass` that lists findings. The report format is described in `docs/skillscan-report-v1.md`.
 - `--authentic-only` for `verify` and `verify-keyless`: pass a genuine, correctly bound seal even if it records failed checks.
-- `checkseal.operantj` turns an OPERANT-J judge receipt into an observed seal.
+- `checkseal.operantj` turns an OPERANT-J judge receipt into an observed seal. It reads the receipt once, so the sealed results always belong to the sealed file.
 - The `vl` extra (`pip install 'checkseal[vl]'`) installs `verification-ledger` for the ledger-backed seal store.
 - `checkseal.__version__` gives the installed version. In 0.1.1 it wrongly said 0.1.0.
 
