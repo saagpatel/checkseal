@@ -13,7 +13,7 @@ demonstrable because HarnessBench declares ``config_sha256``.
         --subject examples/artifacts/harnessbench-semantic-clean-room.config-manifest.json \
         --report examples/artifacts/harnessbench-semantic-clean-room.v1.json \
         --report-uri examples/artifacts/harnessbench-semantic-clean-room.v1.json \
-        --as-of 2026-08-16 --key <t1-key.pem> --store /tmp/hc.jsonl \
+        --as-of 2026-08-16 --runner fleet --key <t1-key.pem> --store /tmp/hc.jsonl \
         --out examples/artifacts/harness-config.intoto.jsonl
 
 The subject artifact is the config's canonical content manifest, whose sha256 IS
@@ -65,6 +65,12 @@ def main() -> None:
         "--report-uri", required=True, help="the URI to record for enforced_proof (repo-relative)"
     )
     ap.add_argument("--as-of", help="YYYY-MM-DD of the measurement, when the report has no date")
+    ap.add_argument(
+        "--runner",
+        required=True,
+        choices=[r.value for r in Runner],
+        help="where HarnessBench ran: fleet (your own machines), ci or human. Not where you sign",
+    )
     ap.add_argument("--store", required=True, help="the T0 store to populate with the enforced check")
     # Signing is optional. With --key/--out this T1-signs (the offline demo). Omit
     # both to only populate the store, so CI can seal-keyless it into a public T2
@@ -130,7 +136,7 @@ def main() -> None:
         evidence=Evidence(
             kind=EvidenceKind.LOG_DIGEST, grade=Grade.B, digest=report_digest, uri=args.report_uri
         ),
-        runtime=Runtime(ran_at=as_of + "T00:00:00Z", runner=Runner.CI),
+        runtime=Runtime(ran_at=as_of + "T00:00:00Z", runner=Runner(args.runner)),
         provenance=Provenance(authority=Authority.AGENT),
     )
 

@@ -18,6 +18,7 @@ import pytest
 
 from checkseal.__main__ import main
 from checkseal.model import CheckKind, Enforced, Grade, Predicate, Result
+from checkseal.operantj import ingest_operant_j_receipt
 from checkseal.profile_agent_tooling import BUNDLE_MANIFEST_MEDIA_TYPE, MCPB_MEDIA_TYPE
 from checkseal.sign.base import Identity, SigningTier
 from checkseal.statement import statement_bytes
@@ -175,7 +176,18 @@ def example(tmp_path):
     subject = f"{folder}/harnessbench-semantic-clean-room.config-manifest.json"
     report = f"{folder}/harnessbench-semantic-clean-room.v1.json"
     command = [sys.executable, "examples/seal_harness_config.py", "--store", "checks.jsonl"]
-    command += ["--subject", subject, "--report", report, "--report-uri", report, "--as-of", "2026-08-16"]
+    command += [
+        "--subject",
+        subject,
+        "--report",
+        report,
+        "--report-uri",
+        report,
+        "--as-of",
+        "2026-08-16",
+        "--runner",
+        "fleet",
+    ]
     subprocess.run(command, cwd=root, check=True, capture_output=True, timeout=60)
     inputs = {"store": "checks.jsonl", "subject": subject, "name": "", "kind": "harness_config"}
     return root, inputs
@@ -399,6 +411,61 @@ def test_no_workflow_brings_a_name_of_its_own():
         names = re.findall(r"^ +(?:CS_)?NAME: (.+)$", text, flags=re.MULTILINE)
         assert set(names) <= {"${{ inputs.name }}"}, workflow
         assert re.findall(r"^      name:\n.+\n +default: (.+)$", text, flags=re.MULTILINE) in ([], ['""'])
+
+
+def test_no_seal_says_that_ci_ran_a_check_that_ran_elsewhere(repo):
+    """The scan, the benchmark run and the judge sittings were made before, on other machines."""
+    script = _script("seal-skillscan.yml", "checkseal seal-skillscan")
+    _, scan, _ = _run(script, repo, REPORT="r", SKILL_PATH="p")
+    assert scan is not None and scan[scan.index("--runner") + 1] == "fleet"
+    _, harness, _ = _run(_script("seal-harness-config.yml", "seal_harness_config.py"), repo, REPORT="r")
+    assert harness is not None and harness[harness.index("--runner") + 1] == "fleet"
+    subject = ingest_operant_j_receipt(RECEIPTS[0])
+    assert {entry.runtime.runner.value for entry in subject[1]} == {"fleet"}
+
+
+@pytest.mark.parametrize("workflow", ALL)
+def test_the_job_that_can_sign_installs_only_locked_packages(workflow):
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    assert text.count("id-token: write") == 1
+    assert text.count("run: bash .github/install_locked.sh\n") == 1
+    assert text.index("setup-uv@") < text.index("install_locked.sh") < text.index("python ")
+    assert not re.search(r"pip3? install|uvx|uv (run|pip|tool|add)|setup-python@|npm|npx", text)
+
+
+def test_the_locked_install_takes_versions_and_hashes_from_the_lock_file(tmp_path):
+    log, path_file = tmp_path / "log", tmp_path / "path"
+    fake = tmp_path / "uv"
+    fake.write_text(
+        f'#!/bin/sh\necho "$@" >> {shlex.quote(str(log))}\n'
+        '[ "$1" = "$FAIL" ] && exit 3\n'
+        '[ "$1" != build ] || { mkdir -p "$RUNNER_TEMP/dist"; touch "$RUNNER_TEMP/dist/c.whl"; }\n'
+    )
+    fake.chmod(0o755)
+
+    def run(fail: str) -> tuple[int, list[str]]:
+        for file in (log, path_file):
+            file.write_text("")
+        env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "FAIL": fail}
+        env |= {"RUNNER_TEMP": str(tmp_path), "GITHUB_PATH": str(path_file)}
+        script = ["bash", str(WORKFLOWS.parent / "install_locked.sh")]
+        done = subprocess.run(script, cwd=tmp_path, env=env, capture_output=True, timeout=60)
+        return done.returncode, log.read_text().splitlines()
+
+    code, calls = run("nothing")
+    assert code == 0
+    assert path_file.read_text() == f"{tmp_path}/venv/bin\n"
+    exports = [call for call in calls if call.startswith("export ")]
+    assert len(exports) == 2 and all("--locked" in call for call in exports)
+    assert not any("--extra dev" in call and "keyless" in call for call in exports)
+    (build,) = [call for call in calls if call.startswith("build ")]
+    assert "--build-constraints" in build and "--require-hashes" in build
+    packages, project = [call for call in calls if call.startswith("pip install ")]
+    assert all(option in packages for option in ("--require-hashes", "--no-build", "--no-config"))
+    assert "--no-deps" in project and project.endswith("/dist/c.whl")
+    for fail in ("export", "build", "venv", "pip"):
+        code, _ = run(fail)
+        assert code != 0 and path_file.read_text() == "", fail
 
 
 def test_no_input_is_written_into_a_script():
