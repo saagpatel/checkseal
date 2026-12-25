@@ -460,6 +460,7 @@ def test_a_name_other_than_the_judges_is_refused(tmp_path):
         ("runtime", "env_digest", None, "env_digest"),
         ("runtime", "env_digest", {"sha256": sha256_hex(b"judge-subject")}, "env_digest"),
         ("runtime", "runner", "operant-j/ollama@v1", "runner"),
+        ("runtime", "ran_at", "2026-08-19T00:00:00Z", "ran_at"),
         ("check", "version", "another-probe", "check.version"),
         ("check", "config_ref", {"sha256": sha256_hex(b"another docket")}, "check.config_ref"),
         ("check", "config_ref", None, "check.config_ref"),

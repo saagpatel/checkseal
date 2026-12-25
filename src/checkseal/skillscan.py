@@ -74,6 +74,12 @@ def parse_report(report_bytes: bytes) -> dict[str, Any]:
     _require(isinstance(ruleset, dict), "report.ruleset: must be an object")
     assert isinstance(ruleset, dict)
     _sha256(ruleset.get("config_sha256"), "report.ruleset.config_sha256")
+    known = ruleset.get("rules")
+    _require(
+        isinstance(known, list) and len(known) > 0 and all(_filled(r) for r in known),
+        "report.ruleset.rules: must name the rules that ran",
+    )
+    assert isinstance(known, list)
     checks = d.get("checks")
     _require(isinstance(checks, list) and len(checks) >= 1, "report.checks: non-empty list")
     assert isinstance(checks, list)
@@ -93,6 +99,8 @@ def parse_report(report_bytes: bytes) -> dict[str, Any]:
             isinstance(rules, list) and len(rules) > 0 and all(_filled(r) for r in rules),
             f"report check {cid!r}: rule_ids must name the rules that ran",
         )
+        unknown = [r for r in rules if r not in known]
+        _require(not unknown, f"report check {cid!r}: rule_ids {unknown} are not in ruleset.rules")
         _require_consistent_findings(c, result)
     return cast(dict[str, Any], d)
 
@@ -109,9 +117,9 @@ def _require_consistent_findings(check: dict[str, Any], result: str) -> None:
         isinstance(findings, int) and not isinstance(findings, bool) and findings >= 0,
         f"{ctx}: findings must be a non-negative integer",
     )
-    detail = check.get("detail", [])
+    detail = check.get("detail")
     if result == "pass":
-        _require(findings == 0 and detail == [], f"{ctx}: result 'pass' contradicts its own findings")
+        _require(findings == 0 and detail in (None, []), f"{ctx}: result 'pass' contradicts its own findings")
     elif result == "fail":
         _require(findings != 0, f"{ctx}: result 'fail' contradicts its own findings (none)")
         _require(
@@ -122,9 +130,16 @@ def _require_consistent_findings(check: dict[str, Any], result: str) -> None:
             ),
             f"{ctx}: a 'fail' needs its findings in detail, each with rule_id and path",
         )
-    else:
+        assert isinstance(detail, list)
         _require(
-            _filled(detail) or (isinstance(detail, list) and len(detail) > 0),
+            findings == len(detail), f"{ctx}: findings is {findings}, but there are {len(detail)} in detail"
+        )
+        foreign = [f["rule_id"] for f in detail if f["rule_id"] not in check["rule_ids"]]
+        _require(not foreign, f"{ctx}: detail has findings of {foreign}, which are not in rule_ids")
+    else:
+        reasons = detail if isinstance(detail, list) else [detail]
+        _require(
+            any(_filled(r.get("excerpt") if isinstance(r, dict) else r) for r in reasons),
             f"{ctx}: an 'error' needs its reason in detail",
         )
 

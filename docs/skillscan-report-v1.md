@@ -24,7 +24,7 @@ refusal, not a wrong seal.
   },
   "ruleset": {
     "config_sha256": "<64-hex sha256>",
-    "rules": ["SKILL001", "SKILL002"]
+    "rules": ["SKILL001", "SKILL002", "SKILL005"]
   },
   "checks": [
     {
@@ -65,6 +65,7 @@ refusal, not a wrong seal.
   of the scanner's rule table — every rule id mapped to its pattern definition — so the digest
   moves whenever any rule changes. This becomes the seal's `check.config_ref`: the verdict is
   pinned to the exact ruleset that produced it.
+- `ruleset.rules`: every rule that ran in any check. Never empty.
 - `check.id`: the profile's `scan/` vocabulary. A check that did not run is **absent** from
   `checks` (never emitted as skip/n-a). Each id appears once: put all findings of a check in one
   entry. The sealer refuses a report that lists an id twice, even with the same result.
@@ -72,10 +73,12 @@ refusal, not a wrong seal.
   itself failed on this check; `detail` carries the reason). Nothing else.
 - `check.findings`: a whole number, 0 or more, always present. The sealer refuses the whole report
   when it contradicts the result: a `pass` with findings or a non-empty `detail`, or a `fail`
-  with 0 findings.
-- `check.rule_ids`: the rules that ran for this check. At least one, whatever the result.
+  whose number of entries in `detail` is another one, or 0.
+- `check.rule_ids`: the rules that ran for this check. At least one, whatever the result,
+  and all of them in `ruleset.rules`.
 - `check.detail`: machine-readable findings (`rule_id`, `path`, optional `line`/`excerpt`). A `fail`
-  needs at least one, an `error` its reason, as text or as a list.
+  needs one entry for each finding, by a rule in `rule_ids`. An `error` needs its reason, as text or
+  as a list in which at least one text or `excerpt` is not empty. A `pass` has `[]`, `null` or no `detail`.
   Detail is scanner-facing diagnostics; the seal carries only the report digest as evidence.
 
 ## How the sealer maps it (informative)

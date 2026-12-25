@@ -83,7 +83,7 @@ class ProofResolution:
 def _infer_threat_class(corpus: str) -> str:
     # "asi05-destructive-execution" -> "destructive-execution"
     parts = corpus.split("-", 1)
-    if len(parts) == 2 and parts[0].startswith("asi") and parts[0][3:].isdigit():
+    if len(parts) == 2 and parts[0].lower().startswith("asi") and parts[0][3:].isdigit():
         return parts[1]
     return corpus
 

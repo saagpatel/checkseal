@@ -18,6 +18,7 @@ from checkseal.model import (
     Subject,
     VCRError,
     checks_pass,
+    one_line,
 )
 from checkseal.profile import validate_n1_profile
 from checkseal.seal import assemble, sign_local
@@ -344,6 +345,7 @@ def test_a_store_of_another_make_is_held_to_the_same_rules(tmp_path):
         ("2099", False),
         ("2026-08-16", False),
         ("2026-08-16T00:00:00", False),
+        *((f"2026-01-31{between}12:00:00Z", False) for between in ("\n", "x", " ", "t", "T\n", "\u2028")),
     ],
 )
 def test_a_check_says_when_it_ran_before_it_is_stored_or_sealed(tmp_path, local_signer, ran_at, fine):
@@ -366,4 +368,4 @@ def test_a_check_says_when_it_ran_before_it_is_stored_or_sealed(tmp_path, local_
     (tmp_path / "s").write_text(json.dumps(envelope.to_jsonable()))
     report = verify_local_seal(str(tmp_path / "s"), local_signer.verifier(), subject_bytes=b"body")
     assert report.ok
-    assert f"(the producer's word): {ran_at}" in report.render()
+    assert f"(the producer's word): {one_line(ran_at)}" in report.render()

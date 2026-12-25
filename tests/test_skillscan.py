@@ -313,11 +313,48 @@ NO_FINDINGS = [ABSENT, None, [], "found", ["found"], [{}], [{**A_FINDING, "path"
 BAD_DETAIL = [("fail", d) for d in NO_FINDINGS] + [("error", d) for d in (ABSENT, None, [], " ", 1)]
 
 
-@pytest.mark.parametrize(("result", "detail"), BAD_DETAIL + [("pass", d) for d in (None, "", "found", 0)])
+@pytest.mark.parametrize(("result", "detail"), BAD_DETAIL + [("pass", d) for d in ("", "found", 0)])
 def test_detail_must_fit_the_result(result, detail):
     findings = 1 if result == "fail" else 0
     with pytest.raises(VCRError, match="detail|contradicts"):
         seed_from_report(_one_check(result=result, findings=findings, detail=detail), FIXTURE_BUNDLE)
+
+
+SECOND = {**A_FINDING, "line": 2}
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"rule_ids": ["SKILL001", "SKILL002"]}, "ruleset"),
+        ({"result": "fail", "findings": 1, "detail": [A_FINDING, SECOND]}, "2 in detail"),
+        ({"result": "fail", "findings": 3, "detail": [A_FINDING, SECOND]}, "2 in detail"),
+        ({"result": "fail", "findings": 1, "detail": [{**A_FINDING, "rule_id": "SKILL002"}]}, "SKILL002"),
+        ({"result": "error", "detail": [{**A_FINDING, "excerpt": " "}, {}, "", None]}, "reason"),
+    ],
+)
+def test_a_check_that_disagrees_with_its_report_or_detail_is_refused(fields, message):
+    with pytest.raises(VCRError, match=message):
+        seed_from_report(_one_check(**fields), FIXTURE_BUNDLE)
+
+
+@pytest.mark.parametrize("rules", [ABSENT, None, [], "SKILL001", [["SKILL001"]]])
+def test_the_ruleset_must_name_its_rules(rules):
+    ruleset = {"config_sha256": RULESET_SHA, **({} if rules is ABSENT else {"rules": rules})}
+    with pytest.raises(VCRError, match="ruleset"):
+        seed_from_report(make_report(ruleset=ruleset), FIXTURE_BUNDLE)
+
+
+@pytest.mark.parametrize("detail", [ABSENT, None, []])
+def test_a_pass_may_leave_its_detail_empty(detail):
+    seed_from_report(_one_check(detail=detail), FIXTURE_BUNDLE)
+
+
+def test_what_mcp_audit_writes_is_accepted():
+    failed = {"result": "fail", "findings": 2, "detail": [A_FINDING, SECOND]}
+    reason = {"rule_id": "SKILL001", "path": "", "line": 0, "excerpt": "ValueError: too large"}
+    for fields in (failed, {"result": "error", "detail": [reason]}):
+        seed_from_report(_one_check(**fields), FIXTURE_BUNDLE)
 
 
 def test_an_error_may_give_its_reason_as_text():
