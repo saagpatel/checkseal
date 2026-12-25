@@ -161,6 +161,11 @@ def _digest_set(d: Any, ctx: str) -> str:
     return _sha256_exact(_members(d, ctx, required=("sha256",))["sha256"], ctx)
 
 
+def plain_text(word: object) -> str:
+    """The text of an enum member, also of the caller's own enum, or of a text that stands for one."""
+    return str(getattr(word, "value", word))
+
+
 def one_line(text: object) -> str:
     """Text from a file, made safe to print: it can neither start a line nor change how one looks.
 
@@ -202,7 +207,7 @@ class Subject:
 
     def to_jsonable(self) -> dict[str, Any]:
         d: dict[str, Any] = {
-            "kind": self.kind,
+            "kind": plain_text(self.kind),
             "digest": {"sha256": self.digest},
             "name": self.name,
         }
@@ -234,7 +239,7 @@ class Check:
     config_ref: str | None = None  # sha256 hex of the gating config
 
     def to_jsonable(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"id": self.id, "kind": str(self.kind), "version": self.version}
+        d: dict[str, Any] = {"id": self.id, "kind": plain_text(self.kind), "version": self.version}
         if self.config_ref is not None:
             d["config_ref"] = {"sha256": self.config_ref}
         return d
@@ -283,7 +288,7 @@ class Verdict:
     enforced_proof: EnforcedProof | None = None
 
     def to_jsonable(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"result": str(self.result), "enforced": str(self.enforced)}
+        d: dict[str, Any] = {"result": plain_text(self.result), "enforced": plain_text(self.enforced)}
         if self.enforced_proof is not None:
             d["enforced_proof"] = self.enforced_proof.to_jsonable()
         return d
@@ -308,8 +313,8 @@ class Evidence:
 
     def to_jsonable(self) -> dict[str, Any]:
         d: dict[str, Any] = {
-            "kind": str(self.kind),
-            "grade": str(self.grade),
+            "kind": plain_text(self.kind),
+            "grade": plain_text(self.grade),
             "digest": {"sha256": self.digest},
         }
         if self.uri is not None:
@@ -337,7 +342,7 @@ class Runtime:
     env_digest: str | None = None  # sha256 hex
 
     def to_jsonable(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"ran_at": self.ran_at, "runner": str(self.runner)}
+        d: dict[str, Any] = {"ran_at": self.ran_at, "runner": plain_text(self.runner)}
         if self.duration_ms is not None:
             d["duration_ms"] = self.duration_ms
         if self.env_digest is not None:
@@ -392,7 +397,7 @@ class Provenance:
 
     def to_jsonable(self) -> dict[str, Any]:
         return {
-            "authority": str(self.authority),
+            "authority": plain_text(self.authority),
             "instruction_boundary": {"kind": self.instruction_boundary_kind},
         }
 

@@ -15,7 +15,7 @@ from typing import Any
 from .digest import canonical_bytes
 from .dsse import PAYLOAD_TYPE, Envelope
 from .json_utils import loads_unique_json
-from .model import Predicate, Subject, VCRError, check_ran_at
+from .model import Predicate, Subject, VCRError, check_ran_at, plain_text
 from .profile import validate_n1_profile
 from .sign.base import Signer, SigningTier
 from .statement import parse_statement, statement_bytes
@@ -78,9 +78,13 @@ def _age(store: SealStore, name: str) -> int:
 def _from_two_reads(store: SealStore, digest: str) -> list[CheckResult]:
     """For a store without a ``results_for_subject`` of its own: its choice of entries, which may also be
     to refuse, with the subjects from ``read``. Both must show the same checks."""
+    for name in ("read_for_subject", "read"):
+        method = getattr(store, name, None)  # SealStore itself has only empty ones to inherit
+        if method is None or getattr(method, "__func__", None) is getattr(SealStore, name):
+            raise VCRError(
+                f"the store has no `{name}` of its own; sealing needs `read_for_subject` and `read`"
+            )
     own = list(store.read_for_subject(digest))
-    if getattr(store, "read", None) is None:
-        raise VCRError("the store has no `read`; the seal needs it for the kind and media type of the checks")
     results = results_in(store.read(), digest)
     same = len(own) == len(results)
     for entry, result in zip(own, results, strict=False):
@@ -97,7 +101,7 @@ def _from_two_reads(store: SealStore, digest: str) -> list[CheckResult]:
 
 def _kind_and_type(subject: Subject) -> str:
     media_type = "no media type" if subject.media_type is None else f"media type {subject.media_type!r}"
-    return f"kind {str(subject.kind)!r} with {media_type}"
+    return f"kind {plain_text(subject.kind)!r} with {media_type}"
 
 
 @dataclass(frozen=True)

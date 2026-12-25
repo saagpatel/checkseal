@@ -40,6 +40,7 @@ from .model import (
     VCRError,
     checks_pass,
     one_line,
+    plain_text,
 )
 from .profile import check_config_is_subject
 from .sign.base import Identity, SignatureVerifier, SigningTier
@@ -239,7 +240,9 @@ def _verify_entries(
                 try:
                     # Only True counts: a finished process, for one, is true even when it failed.
                     answer = reexecutor(entry)
-                    reexec = "confirmed" if answer is True else f"FAILED (answered {_what(answer)})"
+                    reexec = "confirmed" if answer is True else "FAILED"
+                    if answer is not True and answer is not False:
+                        reexec += f" (answered {_what(answer)})"
                 except Exception as exc:  # a re-executor error is a failed confirmation
                     reexec = f"FAILED ({type(exc).__name__}: {exc})"
                 if reexec != "confirmed":
@@ -329,7 +332,7 @@ def verify_local_seal(
     )
 
     return VerificationReport(
-        tier=(str(identity.tier) if identity else "T1"),
+        tier=(plain_text(identity.tier) if identity else "T1"),
         subject_digest_ok=subject_ok,
         subject_reason=subject_reason,
         signature_ok=sig_ok,
