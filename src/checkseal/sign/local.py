@@ -110,7 +110,11 @@ def _write_new_file(path: str, content: bytes, *, private: bool) -> os.stat_resu
             os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as fh:
             fd = -1
-            fh.write(content)
+            try:
+                fh.write(content)
+                fh.flush()
+            finally:
+                made = os.fstat(fh.fileno())  # on FAT and exFAT a file gets its number with its first bytes
     except BaseException:
         # Close first: Windows cannot delete an open file.
         if fd >= 0:

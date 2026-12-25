@@ -103,6 +103,24 @@ def test_keygen_leaves_no_private_key_when_the_public_one_fails(tmp_path):
     assert main(command) == 0
 
 
+def test_keygen_cleans_up_where_an_empty_file_has_no_number_yet(tmp_path, monkeypatch):
+    # As on FAT and exFAT: the number of a file changes with its first bytes.
+    real = os.fstat
+
+    def fstat(fd):
+        found = real(fd)
+        return found if found.st_size else os.stat_result([found[0], found[1] + 1, *found[2:]])
+
+    def fail(*_args):
+        raise OSError("no space left on device")
+
+    key = tmp_path / "k.pem"
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr("checkseal.sign.local.write_public_pem", fail)
+    assert main(["keygen", "--out", str(key), "--pub", str(tmp_path / "k.pub.pem")]) == 2
+    assert not key.exists()
+
+
 def test_keygen_refuses_one_path_for_both_keys(tmp_path):
     key = tmp_path / "k.pem"
     assert main(["keygen", "--out", str(key), "--pub", str(key)]) == 2
