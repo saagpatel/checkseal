@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -34,6 +35,11 @@ msvcrt = _module("msvcrt")  # only on Windows
 
 _WAIT, _ATTEMPTS = 30, 10  # seconds for the lock; tries to open a store that is being replaced
 _LOCK_BYTE = 0x7FFFFFFE  # msvcrt takes no higher place
+# How systems say that a kind of disk cannot do something at all. flock documents EINVAL only for a
+# wrong request and msvcrt.locking for a wrong argument; ours are right, so there it means the same.
+_UNSUPPORTED = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL)
+# Names of an open file. No other file can take its place there, and macOS describes them differently.
+_DESCRIPTOR = re.compile(r"/dev/stdin|/dev/fd/[0-9]+|/proc/self/fd/[0-9]+")
 
 
 def check_outputs(
@@ -79,13 +85,13 @@ def _check_writable(option: str, path: str, *, grows: bool) -> None:
         return
     _refuse_special(option, path)
     if not linked:
-        # A locked (immutable) file refuses this with EPERM. A read-only file (EACCES) can
-        # still be replaced, except on Windows.
+        # A read-only file (EACCES) or a running program (ETXTBSY) can still be replaced, except on
+        # Windows. A locked (immutable) file says EPERM, a read-only disk EROFS.
         try:
             os.close(os.open(path, os.O_WRONLY))
         except OSError as exc:
-            if exc.errno == errno.EPERM or os.name == "nt":
-                raise PermissionError(exc.errno, f"{option} is locked", path) from exc
+            if exc.errno not in (errno.EACCES, errno.ETXTBSY) or os.name == "nt":
+                raise OSError(exc.errno, f"{option} cannot be written ({exc.strerror})", path) from exc
 
 
 def _refuse_special(what: str, path: str) -> None:
@@ -133,7 +139,8 @@ def _is_inside(path: str, folder: str) -> bool:
 
 
 def _holds(folder: str, path: str) -> bool:
-    """Whether a file somewhere in the folder is the same file as `path`."""
+    """Whether a file somewhere in the folder is the same file as `path`. Subfolders that cannot be
+    listed are passed over: a scan refuses them itself, or does not cover them (``.git``)."""
     if not os.path.exists(path):
         return False
     wanted = os.stat(path)
@@ -173,16 +180,20 @@ def write_after(path: str, make: Callable[[], bytes]) -> None:
     except BaseException:
         text = data.decode("utf-8", errors="replace").rstrip("\n")
         # First print, then tidy up: on a disk that has just gone, that fails as well.
-        _say(
+        said = _say(
             f"checkseal: could not write {path}; this is the signed seal, save the text between the lines:\n"
             f"-----BEGIN CHECKSEAL SEAL-----\n{text}\n-----END CHECKSEAL SEAL-----"
         )
-        _remove(temporary)
+        if said:  # else what is in the file may be all there is
+            _remove(temporary)
         raise
     try:
         os.replace(temporary, path)
     except BaseException:
-        _say(f"checkseal: could not write {path}; the signed seal is in {temporary}")
+        if os.path.lexists(temporary):
+            _say(f"checkseal: could not write {path}; the signed seal is in {temporary}")
+        else:  # an interrupt just after it worked
+            _say(f"checkseal: interrupted, but the signed seal is in {path}")
         raise
 
 
@@ -203,7 +214,7 @@ def _sync(fh: IO[bytes]) -> None:
     try:
         os.fsync(fh.fileno())
     except OSError as exc:
-        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
+        if exc.errno not in _UNSUPPORTED:
             raise
 
 
@@ -215,14 +226,18 @@ def _remove(path: str) -> None:
         pass
 
 
-def _say(text: str) -> None:
-    """Print what must not get lost: on standard error or, if that fails, on standard output."""
+def _say(text: str) -> bool:
+    """Print what must not get lost: on standard error or, if that fails, on standard output.
+    False if neither took it."""
     for stream in (sys.stderr, sys.stdout):
+        if stream is None:  # closed before Python started
+            continue
         try:
             print(text, file=stream, flush=True)
-            return
+            return True
         except (OSError, ValueError):  # closed, full, or a character it cannot show
             text = text.encode("ascii", errors="backslashreplace").decode("ascii")
+    return False
 
 
 def read_whole(path: str) -> bytes:
@@ -241,7 +256,8 @@ def append_whole(path: str, make: Callable[[bytes], bytes]) -> None:
     finds there is still true when they are written. After a failure our own bytes are cut
     off again, so it is all or none. Without a lock they stay, because cutting could take
     another writer's lines, and the error names the incomplete one; and as two writers can
-    then use the same place, the lines are read back. The file is never removed.
+    then use the same place, the lines are read back. That finds a loss only if it has happened
+    by then and this computer sees what the others write. The file is never removed.
     """
     _refuse_special("the store", path)
     with _opened(path, "ab+") as (fh, locked):
@@ -281,13 +297,12 @@ def _opened(path: str, mode: str) -> Iterator[tuple[IO[bytes], bool]]:
     against writers for "rb".
     """
     writing = mode != "rb"
-    for attempt in range(_ATTEMPTS):
+    for _attempt in range(_ATTEMPTS):
         with open(path, mode, buffering=0) as fh:
             regular = stat.S_ISREG(os.fstat(fh.fileno()).st_mode)
             locked = regular and _lock(fh, path, writing=writing)
             try:
-                # Reading may go on without this: /dev/stdin never looks like the file behind it.
-                if not regular or _is_at(fh, path) or (attempt == _ATTEMPTS - 1 and not writing):
+                if not regular or _is_at(fh, path):
                     if writing:
                         fh.seek(0)
                     yield fh, locked
@@ -299,7 +314,8 @@ def _opened(path: str, mode: str) -> Iterator[tuple[IO[bytes], bool]]:
 
 
 def _is_at(fh: IO[bytes], path: str) -> bool:
-    if os.name == "nt":  # an open file cannot be replaced there, and the numbers may differ
+    # On Windows a file that Python has open cannot be replaced, and the numbers may differ.
+    if os.name == "nt" or _DESCRIPTOR.fullmatch(path):
         return True
     try:
         return os.path.samestat(os.fstat(fh.fileno()), os.stat(path))
@@ -308,7 +324,8 @@ def _is_at(fh: IO[bytes], path: str) -> bool:
 
 
 def _lock(fh: IO[bytes], path: str, *, writing: bool) -> bool:
-    """Wait for others, but not for ever. False where the system or the disk has no locks."""
+    """Wait for others, but not for ever. False only where the system or the disk says that it
+    has no locks. Any other error stops here, before the content is read or changed."""
     end = time.monotonic() + _WAIT
     while fcntl is not None or msvcrt is not None:
         try:
@@ -319,8 +336,12 @@ def _lock(fh: IO[bytes], path: str, *, writing: bool) -> bool:
             return True
         except OSError as exc:
             busy = (errno.EWOULDBLOCK,) if fcntl is not None else (errno.EACCES, errno.EDEADLK)
-            if exc.errno not in busy:
+            if exc.errno in _UNSUPPORTED:
                 return False
+            if exc.errno not in (*busy, errno.EINTR):
+                hint = "start the lock service of this disk or its server, or " * (exc.errno == errno.ENOLCK)
+                text = f"the store cannot be locked ({exc.strerror}); {hint}use a store on another disk"
+                raise OSError(exc.errno, text, path) from exc
         if time.monotonic() >= end:
             raise TimeoutError(
                 errno.ETIMEDOUT, f"another program has kept the store locked for {_WAIT} seconds", path
