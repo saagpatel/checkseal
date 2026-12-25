@@ -36,7 +36,8 @@ This demo is **T1** (local Ed25519 — the committed `.verify-key.pem` is the
 matching public key). A *public* seal on saagarpatel.dev must be **T2** (Sigstore
 keyless), produced by `.github/workflows/seal.yml` so the signature is
 identity-bound with a Rekor transparency-log entry. Regenerate with
-`examples/seal_field_manual.py`.
+`examples/seal_field_manual.py`. It takes only the rights record named above, by its
+digest, because it always seals a pass. Any other record stops it.
 
 ---
 

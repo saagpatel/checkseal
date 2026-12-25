@@ -53,12 +53,16 @@ For directory-shaped bundles, the subject artifact is a JSON object mapping each
 path to the sha256 of that file's bytes, serialized with the library's canonical encoding
 (sorted keys, compact separators, UTF-8, no ASCII escaping) — `checkseal.bundle.canonical_manifest`.
 
-Excluded from identity: filesystem noise only — `.DS_Store` and anything under `.git/` or
-`__pycache__/` (derived from sources the manifest already covers). **Nothing human-readable or
-executable is excluded**: a bare `.pyc` is importable behavior, so it is identity. This
-deliberately differs from HarnessBench's harness-config manifest (which excludes READMEs,
+Excluded from identity: `.DS_Store` and anything under `.git/`. **Their content is not covered**: it
+can change, and can hold text or code, without changing the digest. Every other file is covered,
+including a bare `.pyc`, which is importable behavior. This deliberately differs from HarnessBench's harness-config manifest (which excludes READMEs,
 because docs do not change a guard's behavior): every file in a skill bundle is model-readable
 behavior — a README is prompt-injectable content — so **docs are identity**.
+
+**A `__pycache__` folder with anything in it is refused**, wherever it is in the bundle. Python can run
+the compiled files there without comparing them with the source, and they differ from machine to
+machine. Delete the folder and scan again; Python makes a new one when it needs it. An empty one is
+ignored.
 
 Fail-closed rules: an empty directory has no identity and is refused. **Symlinks are refused** —
 a symlinked directory hides reachable content from the manifest, and a link out of the tree
@@ -70,8 +74,8 @@ directory that cannot be opened, and anything that is neither a file nor a direc
 named pipe. **A change that shows is refused**: the folder is listed again at the end, and a file that
 was added, removed, replaced or written to meanwhile stops the manifest. Only size, modification time
 and file number are compared, so this is no protection against someone who can write to the folder and
-hides it. Only the excluded noise may be unreadable, and only real directories named `.git` or
-`__pycache__` count as noise; a file or symlink with that name does not.
+hides it. Only what is excluded may be unreadable, and only a real directory named `.git` is excluded;
+a file with that name is covered and a symlink is refused.
 
 The manifest JSON is itself the publishable evidence artifact: per-file inspectable, and anyone who
 has the folder can build it again with `checkseal.bundle.canonical_manifest`.
@@ -205,7 +209,7 @@ live subject fails closed; `enforced`, `skip`/`n/a`/`over_blocked`, grade C, mis
 `config_ref`, and the `runtime/` namespace are unmintable (including when spelled as plain
 strings rather than enums); a scanner `error` seals honestly and never renders clean; a stale T2
 seal fails closed; the canonical manifest is deterministic, refuses symlinks, normalizes
-unicode paths, and excludes noise only.
+unicode paths, refuses compiled Python folders, and excludes only `.DS_Store` and `.git/`.
 
 ### When the rules apply
 
@@ -245,14 +249,14 @@ outside the folder. The shell creates the file first, so inside the folder it wo
 own manifest, and the verdict would be FAIL. From the folder that contains `skill`:
 
 ```bash
-python -I -c 'import sys; from checkseal.bundle import canonical_manifest as m; sys.stdout.buffer.write(m(sys.argv[1])[0])' ./skill > installed.json
+python -I -c 'import sys; sys.tracebacklimit = 0; from checkseal.bundle import canonical_manifest as m; sys.stdout.buffer.write(m(sys.argv[1])[0])' ./skill > installed.json &&
 checkseal verify skill.intoto.jsonl --subject installed.json --pubkey pub.pem
 ```
 
 From inside the skill folder, with the seal and the key next to that folder:
 
 ```bash
-python -I -c 'import sys; from checkseal.bundle import canonical_manifest as m; sys.stdout.buffer.write(m(sys.argv[1])[0])' . > ../installed.json
+python -I -c 'import sys; sys.tracebacklimit = 0; from checkseal.bundle import canonical_manifest as m; sys.stdout.buffer.write(m(sys.argv[1])[0])' . > ../installed.json &&
 checkseal verify ../skill.intoto.jsonl --subject ../installed.json --pubkey ../pub.pem
 ```
 
@@ -261,7 +265,11 @@ bring its own `checkseal` package, run its code and report the manifest you hope
 CheckSeal as a module (`-m checkseal`) needs it as well. `-I` also ignores packages installed with
 `pip install --user`, so use the `python` of the environment that holds CheckSeal.
 
+If the folder cannot get a manifest, for example because it holds a link or a `__pycache__` folder
+with files, the command says why and nothing is compared. A skill that you have already
+used often has `__pycache__` folders: delete them first.
+
 If a file was changed, added, removed or renamed, the manifest is different and the verdict is FAIL.
 To see which file, compare `installed.json` with the manifest that came with the seal. What the
-manifest leaves out is not compared: `.DS_Store`, `.git/`, `__pycache__/`, empty folders and file
+manifest leaves out is not compared: `.DS_Store`, everything in `.git/`, empty folders and file
 permissions.
