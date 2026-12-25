@@ -61,6 +61,8 @@ jobs:
             --media-type application/vnd.checkseal.bundle-manifest+json \
             --out skillscan.sigstore.json
 
+      # --authentic-only: a scan that found something is a result to publish, not a broken
+      # seal. Signature, identity, subject digest and the agent-tooling rules still decide.
       - name: Self-verify the bundle (full Verifier Contract)
         env:
           EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-skillscan.yml@${{ github.ref }}
@@ -69,7 +71,8 @@ jobs:
           python -m checkseal verify-keyless skillscan.sigstore.json \
             --subject subject.manifest.json \
             --identity "$EXPECTED_IDENTITY" \
-            --issuer "$EXPECTED_ISSUER"
+            --issuer "$EXPECTED_ISSUER" \
+            --authentic-only
 
       - name: Upload the T2 seal + subject manifest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

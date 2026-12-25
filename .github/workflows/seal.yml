@@ -20,6 +20,9 @@ on:
       kind:
         description: "Subject kind"
         default: artifact
+      proof_root:
+        description: "For enforced checks: folder in this repository that holds their HarnessBench reports"
+        default: ""
 
 permissions:
   contents: read
@@ -39,6 +42,7 @@ jobs:
           python-version: "3.12"
       - name: Install checkseal with the keyless extra
         run: pip install ".[keyless]"
+      # Signing leaves a public, permanent log entry, so a wrong folder has to stop the run first.
       - name: Produce the T2 keyless seal
         env:
           # Pass dispatch inputs through the environment (never interpolate
@@ -47,22 +51,46 @@ jobs:
           CS_SUBJECT: ${{ inputs.subject }}
           CS_NAME: ${{ inputs.name }}
           CS_KIND: ${{ inputs.kind }}
+          CS_PROOF_ROOT: ${{ inputs.proof_root }}
         run: |
+          if [ -n "$CS_PROOF_ROOT" ]; then
+            root="$(cd -- "$CS_PROOF_ROOT" && pwd -P)"
+            case "$root/" in
+              "$(pwd -P)"/*) ;;
+              *) echo "::error::proof_root is outside the repository"; exit 1 ;;
+            esac
+          fi
           python -m checkseal seal-keyless \
             --store "$CS_STORE" \
             --subject "$CS_SUBJECT" \
             --name "$CS_NAME" \
             --kind "$CS_KIND" \
             --out seal.sigstore.json
+      # --authentic-only: a genuine seal that records a failed check must still be delivered.
+      # Signature, identity, subject digest and every enforced proof are checked all the same.
+      # A proof is looked up only in the folder named by whoever starts the run, never in one
+      # that the seal names. An enforced grade A check needs a re-run and cannot pass here.
       - name: Verify the produced T2 seal
         env:
           CS_SUBJECT: ${{ inputs.subject }}
+          CS_PROOF_ROOT: ${{ inputs.proof_root }}
           CS_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/seal.yml@${{ github.ref }}
         run: |
+          proof=()
+          if [ -n "$CS_PROOF_ROOT" ]; then
+            root="$(cd -- "$CS_PROOF_ROOT" && pwd -P)"
+            case "$root/" in
+              "$(pwd -P)"/*) ;;
+              *) echo "::error::proof_root is outside the repository"; exit 1 ;;
+            esac
+            proof=(--proof-root "$root")
+          fi
           python -m checkseal verify-keyless seal.sigstore.json \
             --subject "$CS_SUBJECT" \
             --identity "$CS_IDENTITY" \
-            --issuer "https://token.actions.githubusercontent.com"
+            --issuer "https://token.actions.githubusercontent.com" \
+            --authentic-only \
+            "${proof[@]}"
       - name: Upload the seal
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

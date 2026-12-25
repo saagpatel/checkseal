@@ -28,7 +28,10 @@ checkseal verify artifact.intoto.jsonl --subject ./artifact --pubkey pub.pem
 
 Public seals must use T2 Sigstore keyless signing from an environment with an
 OIDC credential. The manual workflow is
-[`.github/workflows/seal.yml`](.github/workflows/seal.yml).
+[`.github/workflows/seal.yml`](.github/workflows/seal.yml). It hands over every
+authentic seal, also one that records a failed check, so read the results before
+you publish it. For enforced checks, give it the folder with their HarnessBench
+reports as `proof_root`.
 
 ## Verification
 

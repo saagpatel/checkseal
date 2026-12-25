@@ -1,0 +1,157 @@
+"""The seal workflows check a seal before they upload it. A genuine one must get through."""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from checkseal.__main__ import main
+from checkseal.model import Enforced, Grade, Predicate, Result
+from checkseal.sign.base import Identity, SigningTier
+from checkseal.statement import statement_bytes
+from conftest import make_entry, make_subject, write_hb_report
+
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+BODY = b"the artifact"
+
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+def _script(workflow: str, command: str) -> str:
+    """The `run:` block that contains `command`, without its indentation."""
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    blocks = re.findall(r"^( +)run: \|\n((?:\1 .*\n|\n)+)", text, flags=re.MULTILINE)
+    found = [body for _, body in blocks if command in body]
+    assert len(found) == 1, (workflow, command)
+    lines = found[0].splitlines()
+    indent = len(lines[0]) - len(lines[0].lstrip())
+    return "\n".join(line[indent:] for line in lines)
+
+
+def _run(script: str, repo: Path, **env: str) -> tuple[int, list[str] | None, str]:
+    """Run a step as GitHub does, with a `python` that only notes its arguments."""
+    bin_dir = repo.parent / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    seen = repo.parent / "seen"
+    seen.unlink(missing_ok=True)
+    fake = bin_dir / "python"
+    fake.write_text(f"#!/bin/sh\nprintf '%s\\0' \"$@\" > {shlex.quote(str(seen))}\n")
+    fake.chmod(0o755)
+    full = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GITHUB_WORKSPACE": str(repo), **env}
+    done = subprocess.run(
+        ["bash", "-e", "-c", script], cwd=repo, env=full, capture_output=True, text=True, timeout=60
+    )
+    arguments = seen.read_text().split("\0")[:-1] if seen.exists() else None
+    return done.returncode, arguments, done.stdout + done.stderr
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "repo"
+    (root / "reports").mkdir(parents=True)
+    (root / "artifact").write_bytes(BODY)
+    return root
+
+
+def _verify(repo: Path, monkeypatch, entry, *, proof_root: str = "", signed_body: bytes = BODY) -> int:
+    """The exit code of seal.yml's own check for a seal over `entry`. Only Sigstore is stubbed."""
+    payload = statement_bytes(Predicate(subject=make_subject(signed_body), checks=[entry]))
+    identity = Identity(tier=SigningTier.T2, subject="me", issuer="i", attested_authority=True)
+    monkeypatch.setattr("checkseal.sign.keyless.verify_bundle_keyless", lambda *_a, **_k: (payload, identity))
+    (repo / "seal.sigstore.json").write_text("{}")
+    code, arguments, output = _run(
+        _script("seal.yml", "checkseal verify-keyless"),
+        repo,
+        CS_SUBJECT="artifact",
+        CS_IDENTITY="me",
+        CS_PROOF_ROOT=proof_root,
+    )
+    assert code == 0, output
+    assert arguments is not None and arguments[:2] == ["-m", "checkseal"]
+    monkeypatch.chdir(repo)
+    return main(arguments[2:])
+
+
+def _enforced(repo: Path, **report):
+    proof = write_hb_report(repo / "reports" / "hb.json", **report)
+    proof = type(proof)(sha256=proof.sha256, uri="hb.json")
+    return make_entry(grade=Grade.B, proof=proof)
+
+
+def test_an_authentic_seal_with_a_failed_check_reaches_the_upload(repo, monkeypatch):
+    entry = make_entry(enforced=Enforced.OBSERVED, result=Result.FAIL)
+    assert _verify(repo, monkeypatch, entry) == 0
+
+
+def test_an_enforced_seal_reaches_the_upload_only_with_its_proof(repo, monkeypatch):
+    entry = _enforced(repo)
+    assert _verify(repo, monkeypatch, entry, proof_root="reports") == 0
+    assert _verify(repo, monkeypatch, entry) == 1  # nobody named a place to look
+    assert (
+        _verify(repo, monkeypatch, _enforced(repo, enforced=5, absent=45, ees=0.1), proof_root="reports") == 1
+    )
+
+
+def test_a_seal_over_other_bytes_never_reaches_the_upload(repo, monkeypatch):
+    entry = make_entry(enforced=Enforced.OBSERVED)
+    assert _verify(repo, monkeypatch, entry, signed_body=b"other bytes") == 1
+
+
+@pytest.mark.parametrize("where", ["..", "/", "../outside", "link", "missing", "artifact"])
+def test_a_proof_root_outside_the_repository_stops_before_signing(repo, where):
+    (repo.parent / "outside").mkdir()
+    (repo.parent / "repo-two").mkdir()
+    (repo / "link").symlink_to(repo.parent / "repo-two", target_is_directory=True)
+    for command in ("checkseal seal-keyless", "checkseal verify-keyless"):
+        code, arguments, _ = _run(
+            _script("seal.yml", command),
+            repo,
+            CS_STORE="s",
+            CS_SUBJECT="artifact",
+            CS_NAME="n",
+            CS_KIND="artifact",
+            CS_IDENTITY="me",
+            CS_PROOF_ROOT=where,
+        )
+        assert code != 0, command
+        assert arguments is None, command
+
+
+def test_the_proof_root_is_passed_as_data(repo):
+    odd = repo / "--reexec $(touch pwned)"
+    odd.mkdir()
+    code, arguments, output = _run(
+        _script("seal.yml", "checkseal verify-keyless"),
+        repo,
+        CS_SUBJECT="artifact",
+        CS_IDENTITY="me",
+        CS_PROOF_ROOT=odd.name,
+    )
+    assert code == 0, output
+    assert arguments is not None
+    assert arguments[arguments.index("--proof-root") + 1] == str(odd.resolve())
+    assert not (repo / "pwned").exists()
+
+
+@pytest.mark.parametrize("workflow", ["seal.yml", "seal-operant-j.yml", "seal-skillscan.yml"])
+def test_workflows_that_seal_recorded_results_gate_on_authenticity_only(workflow):
+    text = _script(workflow, "checkseal verify-keyless")
+    assert "--authentic-only" in text
+
+
+def test_every_seal_workflow_verifies_before_it_uploads():
+    workflows = sorted(WORKFLOWS.glob("seal*.yml"))
+    assert len(workflows) == 4
+    for path in workflows:
+        text = path.read_text(encoding="utf-8")
+        sign, check, upload = (
+            text.index(w) for w in ("seal-keyless \\", "verify-keyless", "upload-artifact@")
+        )
+        assert sign < check < upload, path.name
+        assert "continue-on-error" not in text and "if: always()" not in text
