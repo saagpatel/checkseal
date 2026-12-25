@@ -170,8 +170,10 @@ def seed_from_report(
         )
         for c in report["checks"]
     ]
+    # Built directly, so apply what reading applies (check ids, lengths, digests) before use.
+    predicate = Predicate.from_jsonable(Predicate(subject=subject, checks=entries).to_jsonable())
     seed = SkillscanSeed(
-        predicate=Predicate(subject=subject, checks=entries),
+        predicate=predicate,
         report_digest=report_digest,
         manifest_bytes=manifest_bytes,
     )

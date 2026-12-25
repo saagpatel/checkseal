@@ -13,10 +13,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from .dsse import PAYLOAD_TYPE, Envelope
+from .json_utils import loads_unique_json
 from .model import Predicate, Subject, VCRError
 from .profile import validate_n1_profile
 from .sign.base import Signer, SigningTier
-from .statement import build_statement, statement_bytes
+from .statement import build_statement, parse_statement, statement_bytes
 from .store import SealStore
 
 
@@ -56,7 +57,7 @@ def sign_local(predicate: Predicate, signer: Signer, *, public: bool = False) ->
         raise VCRError(
             f"public N1 seals must be T2 keyless; refusing to sign public seal at tier {signer.tier.value}"
         )
-    payload = statement_bytes(predicate)
+    payload = _readable_statement(predicate)
     envelope = Envelope(
         payload=payload,
         payload_type=PAYLOAD_TYPE,
@@ -74,9 +75,17 @@ def sign_keyless(predicate: Predicate, *, identity_token: str | None = None) -> 
         validate_agent_tooling_profile(predicate, public=True)
     from .sign.keyless import sign_statement_keyless
 
+    _readable_statement(predicate)
     statement = build_statement(predicate)
     bundle_json = sign_statement_keyless(statement, identity_token=identity_token)
     return Seal(tier=SigningTier.T2, statement=statement, bundle_json=bundle_json)
+
+
+def _readable_statement(predicate: Predicate) -> bytes:
+    """The Statement bytes to sign. Raises VCRError when the verifier would refuse to read them."""
+    payload = statement_bytes(predicate)
+    parse_statement(loads_unique_json(payload))
+    return payload
 
 
 def _pae(payload: bytes) -> bytes:

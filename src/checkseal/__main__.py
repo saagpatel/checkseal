@@ -172,28 +172,32 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
         return 1
 
     store = JsonlSealStore(args.store)
-    for entry in seed.predicate.checks:
-        store.append(CheckResult(seed.predicate.subject, entry))
-
-    if seed.manifest_bytes is not None and args.manifest_out:
-        _write_atomic(args.manifest_out, seed.manifest_bytes)
-        print(f"wrote canonical bundle manifest -> {args.manifest_out} (this file IS the subject)")
-
+    store.read()  # stop now if the store itself is broken
     n = len(seed.predicate.checks)
     subject = seed.predicate.subject
-    if args.key and args.out:
+    label = f"{n} scan check(s) for {subject.name} ({subject.digest[:12]}...)"
+    done = []
+
+    # Sign and write first and store last: the store only grows, so after a failure
+    # a second try would otherwise add the same checks again.
+    if seed.manifest_bytes is not None and args.manifest_out:
+        _write_atomic(args.manifest_out, seed.manifest_bytes)
+        done.append(f"wrote canonical bundle manifest -> {args.manifest_out} (this file IS the subject)")
+    if args.key:
         from .sign.local import load_private_signer
 
         seal = sign_local(seed.predicate, load_private_signer(args.key), public=False)
         _write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
-        print(f"sealed {n} scan check(s) for {subject.name} ({subject.digest[:12]}...) -> {args.out}")
+        done.append(f"sealed {label} -> {args.out}")
     else:
-        if args.key or args.out:
-            raise ValueError("--key and --out must be supplied together")
-        print(
-            f"stored {n} scan check(s) for {subject.name} ({subject.digest[:12]}...) in {args.store}; "
+        done.append(
+            f"stored {label} in {args.store}; "
             "seal with 'checkseal seal' (T1) or 'checkseal seal-keyless' (public T2)"
         )
+
+    for entry in seed.predicate.checks:
+        store.append(CheckResult(subject, entry))
+    print("\n".join(done))
     return 0
 
 

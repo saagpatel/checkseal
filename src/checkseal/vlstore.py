@@ -16,9 +16,8 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
-from .digest import canonical_bytes
 from .model import Authority, CheckEntry, VCRError
-from .store import CheckResult, SealStore, T0Record
+from .store import CheckResult, SealStore, T0Record, readable_payload
 
 
 def _load_vl() -> tuple[Any, Any]:
@@ -42,9 +41,10 @@ class VerificationLedgerSealStore(SealStore):
 
     def append(self, result: CheckResult, *, durable: bool = True) -> int:
         ledger_cls, trust_cls = _load_vl()
+        payload = readable_payload(result)
         with ledger_cls(self._db) as ledger:
             written = ledger.write(
-                canonical_bytes(result.to_jsonable()).decode("utf-8"),
+                payload,
                 source_trust=trust_cls(result.entry.provenance.authority.value),
                 durable=durable,
             )

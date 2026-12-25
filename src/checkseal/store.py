@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from .digest import canonical_bytes
+from .json_utils import loads_unique_json
 from .model import Authority, CheckEntry, Subject, _require
 
 
@@ -53,7 +54,15 @@ class T0Record:
     created_at: str
 
     def result(self) -> CheckResult:
-        return CheckResult.from_jsonable(json.loads(self.payload))
+        return CheckResult.from_jsonable(loads_unique_json(self.payload))
+
+
+def readable_payload(result: CheckResult) -> str:
+    """The canonical JSON to store. Raises VCRError for a result that reading would refuse:
+    one such row in an append-only store would block every later seal from it."""
+    payload = canonical_bytes(result.to_jsonable()).decode("utf-8")
+    CheckResult.from_jsonable(loads_unique_json(payload))
+    return payload
 
 
 @runtime_checkable
@@ -70,10 +79,11 @@ class JsonlSealStore(SealStore):
         self._path = path
 
     def append(self, result: CheckResult, *, durable: bool = True) -> int:
+        payload = readable_payload(result)
         rid = self._next_id()
         row = {
             "id": rid,
-            "payload": canonical_bytes(result.to_jsonable()).decode("utf-8"),
+            "payload": payload,
             "source_trust": result.entry.provenance.authority.value,
             "durable": durable,
             "created_at": result.entry.runtime.ran_at,
@@ -90,7 +100,7 @@ class JsonlSealStore(SealStore):
                     line = line.strip()
                     if not line:
                         continue
-                    d: dict[str, Any] = json.loads(line)
+                    d: dict[str, Any] = loads_unique_json(line)
                     rows.append(
                         T0Record(
                             id=int(d["id"]),

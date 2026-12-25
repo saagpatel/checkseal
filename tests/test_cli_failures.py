@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import sys
 
+import pytest
+
 from checkseal.__main__ import main
+from checkseal.model import Enforced, VCRError
 from checkseal.sign.local import write_public_pem
-from conftest import write_hb_report
+from conftest import make_entry, make_subject, write_hb_report
 from test_end_to_end import _seal_two_checks
+from test_skillscan import FIXTURE_BUNDLE, make_report
 
 
 def test_skillscan_rejects_unpaired_key_and_output(capsys):
@@ -57,3 +61,75 @@ def test_reexecution_timeout_is_failed_and_includes_stderr_tail(tmp_path, local_
     output = captured.out + captured.err
     assert "FAILED (TimeoutError" in output
     assert "123456" in output
+
+
+def _store_and_bad_scan(tmp_path, check_id):
+    """A store with one good row, and a scan report whose check id is `check_id`."""
+    from checkseal.store import CheckResult, JsonlSealStore
+
+    artifact = tmp_path / "artifact.md"
+    artifact.write_bytes(b"an unrelated artifact")
+    store = tmp_path / "t0.jsonl"
+    subject = make_subject(b"an unrelated artifact", name="unrelated")
+    JsonlSealStore(str(store)).append(CheckResult(subject, make_entry(enforced=Enforced.OBSERVED)))
+
+    checks = [
+        {"id": "scan/injection-patterns", "result": "pass", "findings": 0, "detail": []},
+        {"id": check_id, "result": "pass", "findings": 0, "detail": []},
+    ]
+    report = tmp_path / "report.json"
+    report.write_bytes(make_report(checks=checks))
+    return artifact, store, report
+
+
+@pytest.mark.parametrize("check_id", ["scan/", "scan/Bad Id", "scan//x"])
+def test_an_invalid_scan_id_leaves_the_store_usable(tmp_path, capsys, check_id):
+    artifact, store, report = _store_and_bad_scan(tmp_path, check_id)
+    before = store.read_bytes()
+    scan = ["seal-skillscan", "--report", str(report), "--bundle", str(FIXTURE_BUNDLE), "--store", str(store)]
+    assert main(scan) == 1
+    assert "refused" in capsys.readouterr().err
+    assert store.read_bytes() == before
+
+    key, seal = tmp_path / "k.pem", tmp_path / "s.jsonl"
+    assert main(["keygen", "--out", str(key)]) == 0
+    command = ["seal", "--store", str(store), "--subject", str(artifact), "--name", "unrelated"]
+    assert main([*command, "--key", str(key), "--out", str(seal)]) == 0
+
+
+def test_a_scan_that_cannot_be_signed_or_written_stores_nothing(tmp_path):
+    _, store, report = _store_and_bad_scan(tmp_path, "scan/dynamic-fetch-presence")
+    key = tmp_path / "k.pem"
+    assert main(["keygen", "--out", str(key)]) == 0
+    before = store.read_bytes()
+    scan = ["seal-skillscan", "--report", str(report), "--bundle", str(FIXTURE_BUNDLE), "--store", str(store)]
+    assert main([*scan, "--key", str(tmp_path / "missing.pem"), "--out", str(tmp_path / "s")]) == 2
+    assert store.read_bytes() == before
+    assert main([*scan, "--key", str(key), "--out", str(tmp_path / "missing" / "s")]) == 2
+    assert store.read_bytes() == before
+
+
+def test_a_seal_that_could_not_be_read_back_is_not_written(tmp_path):
+    from checkseal.store import CheckResult, JsonlSealStore
+
+    artifact, store, key, seal = (tmp_path / n for n in ("a.md", "t0.jsonl", "k.pem", "s.jsonl"))
+    artifact.write_bytes(b"body")
+    subject = make_subject(b"body")
+    JsonlSealStore(str(store)).append(CheckResult(subject, make_entry(enforced=Enforced.OBSERVED)))
+    assert main(["keygen", "--out", str(key)]) == 0
+    command = ["seal", "--store", str(store), "--subject", str(artifact), "--name", "x" * 257]
+    assert main([*command, "--key", str(key), "--out", str(seal)]) == 2
+    assert not seal.exists()
+
+
+def test_the_store_refuses_a_result_it_could_not_read_back(tmp_path):
+    from checkseal.store import CheckResult, JsonlSealStore
+
+    store = tmp_path / "t0.jsonl"
+    for result in (
+        CheckResult(make_subject(), make_entry(check_id="scan/")),
+        CheckResult(make_subject(name="x" * 257), make_entry()),
+    ):
+        with pytest.raises(VCRError):
+            JsonlSealStore(str(store)).append(result)
+    assert not store.exists()
