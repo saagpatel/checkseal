@@ -5,7 +5,6 @@ import os
 
 import pytest
 
-from checkseal import files
 from checkseal.__main__ import main
 from checkseal.sign.local import LocalKeySigner, load_private_signer, write_private_pem, write_public_pem
 from checkseal.store import CheckResult, JsonlSealStore
@@ -122,18 +121,18 @@ def test_keygen_cleans_up_where_an_empty_file_has_no_number_yet(tmp_path, monkey
     assert not key.exists()
 
 
-def test_clean_up_spares_a_swapped_folder_even_without_file_numbers(tmp_path, monkeypatch):
-    work, other = tmp_path / "work", tmp_path / "other"
-    work.mkdir()
-    other.mkdir()
-    place = files.place_of(str(work / "k.pem"))
-    made = write_private_pem(LocalKeySigner.generate(), place)
-    (other / "k.pem").write_text("someone else's")
-    work.rename(tmp_path / "moved")
-    work.symlink_to(other)
-    monkeypatch.setattr(files, "_is_ours", lambda *_args: True)  # Windows cannot tell by number
-    files.remove_made(place, made)
-    assert (other / "k.pem").read_text() == "someone else's"
+@pytest.mark.parametrize("numbers", [True, False])  # used again, or different at every look
+def test_only_our_own_key_is_cleaned_up(tmp_path, monkeypatch, capsys, numbers):
+    key = tmp_path / "k.pem"
+
+    def fail(*_args):
+        key.write_bytes(b"someone else's")
+        monkeypatch.setattr(os.path, "samestat", lambda *_stats: numbers)
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr("checkseal.sign.local.write_public_pem", fail)
+    assert main(["keygen", "--out", str(key), "--pub", str(tmp_path / "p.pem")]) == 2
+    assert key.read_bytes() == b"someone else's" and str(key) in capsys.readouterr().err
 
 
 def test_keygen_refuses_one_path_for_both_keys(tmp_path):

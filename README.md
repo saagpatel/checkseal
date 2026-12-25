@@ -138,6 +138,10 @@ runner, and wheel packaging.
   disks do not). Without a lock, or when a program is killed while it writes, an
   incomplete line can stay. The next use names it; nothing repairs it. On a disk without
   locks, let only one program write to a store at a time.
+- checkseal follows the links in the path of an output once, when it checks it, and then writes to that
+  place, also if a link is turned while it runs. After waiting for another run it looks whether the
+  output folder is still the same. It does not protect against another program that can write to the
+  same folders and renames or replaces folders or files there while checkseal writes.
 - Browser checks do not establish Rekor inclusion or live Sigstore behavior.
 - Hosted receipt delivery and runtime receipts are outside this repository's
   current verification contract.

@@ -50,18 +50,16 @@ _DESCRIPTOR = re.compile(r"/dev/stdin|/dev/fd/[0-9]+|/proc/self/fd/[0-9]+")
 
 
 class Place(str):
-    """A path whose folder is resolved: a link that is changed later does not lead it elsewhere."""
+    """A path whose links were followed once. README.md, "Known risks", says what that is good for."""
 
 
-def place_of(path: str) -> Place:
-    """Whatever writes asks this once and then uses only the answer. For a place that was checked it
-    raises if a link has taken the folder's place."""
-    if _DESCRIPTOR.fullmatch(os.fsdecode(path)):
+def place_of(path: str, *, follow: bool = False) -> Place:
+    """Whatever writes asks this once and then uses only the answer. A link at the end is one of the
+    path only with `follow`; else it is a file of its own, which can be replaced."""
+    if isinstance(path, Place) or _DESCRIPTOR.fullmatch(os.fsdecode(path)):
         return Place(path)
-    folder = os.path.realpath(_folder(path), strict=True)
-    if isinstance(path, Place) and folder != _folder(path):
-        raise OSError(errno.EBUSY, "its folder was replaced after it was checked; run this again", path)
-    return Place(os.path.join(folder, os.path.basename(path)))
+    path = os.path.realpath(path) if follow else path
+    return Place(os.path.join(os.path.realpath(_folder(path), strict=True), os.path.basename(path)))
 
 
 def check_outputs(
@@ -96,7 +94,7 @@ def _check_writable(option: str, path: str, *, grows: bool) -> Place:
     folder = _folder(path)
     if not os.path.isdir(folder):
         raise FileNotFoundError(errno.ENOENT, f"the folder for {option} does not exist", folder)
-    path = place = place_of(path)
+    path = place = place_of(path, follow=grows)
     if grows:
         _refuse_special(option, path)
         if os.path.exists(path):
@@ -212,7 +210,7 @@ def undisturbed(*paths: str) -> Iterator[None]:
     """For a short block that writes these files: it takes its turn at their folders, then signals wait.
     The order is always folders, a store, signals. So the block takes no lock itself, and must not
     stand in one of `written_together`, which has the folders already."""
-    with _signals() as hold, _folders_locked({_folder(place_of(path)) for path in paths}):
+    with _signals() as hold, _folders_locked({os.path.realpath(_folder(path)) for path in paths}):
         hold()
         yield
 
@@ -257,10 +255,10 @@ def _keep_or_say(path: str, fd: int, temporary: str, data: bytes | None, *, writ
     if data is None:
         if fd >= 0:
             os.close(fd)
-        _remove(temporary)
-    elif written and os.path.lexists(temporary):
+        _drop(temporary, b"")
+    elif written and _content(temporary) == data:
         _say(f"checkseal: could not write {path}; the signed seal is in {temporary}")
-    elif written and _is_ours(path, None, data):  # an interrupt just after it worked
+    elif written and _content(path) == data:  # an interrupt just after it worked
         _say(f"checkseal: interrupted, but the signed seal is in {path}")
     else:
         text = data.decode("utf-8", errors="replace").rstrip("\n")
@@ -270,11 +268,12 @@ def _keep_or_say(path: str, fd: int, temporary: str, data: bytes | None, *, writ
             f"-----BEGIN CHECKSEAL SEAL-----\n{text}\n-----END CHECKSEAL SEAL-----"
         )
         if said:  # else what is in the file may be all there is
-            _remove(temporary)
+            _drop(temporary, data)
 
 
-def _temporary_beside(place: Place) -> tuple[int, str]:
-    return tempfile.mkstemp(prefix=".checkseal-", dir=_folder(place))
+def _temporary_beside(path: str) -> tuple[int, str]:
+    # realpath, because tempfile would shorten "link/.." without following the link.
+    return tempfile.mkstemp(prefix=".checkseal-", dir=os.path.realpath(_folder(path)))
 
 
 def _write_and_sync(fd: int, data: bytes) -> None:
@@ -284,16 +283,25 @@ def _write_and_sync(fd: int, data: bytes) -> None:
         _sync(fh)
 
 
-def remove_made(path: str, made: os.stat_result) -> None:
-    """Remove a file of this run, but never another one that is at its path now."""
+def remove_made(path: str, data: bytes, *, begun: bool = False) -> None:
+    """Remove a new file of this run, known by its content, which every disk can tell. Any other stays."""
+    if not (begun or _content(path) == data) or not _drop(path, data):
+        _say(f"checkseal: {path} was not removed: it is not the file just made, which may be elsewhere now")
+
+
+def _drop(path: str, data: bytes) -> bool:
+    """Remove a file that holds what we wrote, or the start of it if writing failed."""
+    if (there := _content(path)) is not None and data.startswith(there):
+        _remove(path)
+    return there is not None and not os.path.lexists(path)
+
+
+def _content(path: str) -> bytes | None:
+    """What the file at `path` holds. None for a link, for anything else and if it cannot be read."""
     try:
-        place_of(path)
-        ours = os.name == "nt" or _is_ours(path, made)  # on Windows the numbers may differ, see _is_at
+        return Path(path).read_bytes() if stat.S_ISREG(os.lstat(path).st_mode) else None
     except OSError:
-        ours = False
-    if ours:
-        return os.unlink(path)
-    _say(f"checkseal: {path} was not removed; the file just made may be in the folder that was there before")
+        return None
 
 
 def _sync(fh: IO[bytes]) -> None:
@@ -384,9 +392,9 @@ def _opened(path: str, mode: str) -> Iterator[tuple[IO[bytes], bool]]:
     against writers for "rb".
     """
     writing = mode != "rb"
+    final = getattr(os, "O_NOFOLLOW", 0) * (isinstance(path, Place) and not _DESCRIPTOR.fullmatch(path))
     for _attempt in range(_ATTEMPTS):
-        place_of(path)
-        with open(path, mode, buffering=0) as fh:
+        with open(path, mode, buffering=0, opener=lambda name, how: os.open(name, how | final, 0o666)) as fh:
             regular = stat.S_ISREG(os.fstat(fh.fileno()).st_mode)
             # An open file is the caller's: locking and unlocking it here could end the caller's lock.
             locked = regular and not _DESCRIPTOR.fullmatch(path) and _lock(fh, path, writing=writing)
@@ -402,13 +410,12 @@ def _opened(path: str, mode: str) -> Iterator[tuple[IO[bytes], bool]]:
     raise OSError(errno.EBUSY, "the store is replaced by another file again and again", path)
 
 
-def _is_at(fh: Any, path: str) -> bool:
-    place_of(path)
+def _is_at(fh: IO[bytes], path: str) -> bool:
     # On Windows a file that Python has open cannot be replaced, and the numbers may differ.
     if os.name == "nt" or _DESCRIPTOR.fullmatch(path):
         return True
     try:
-        return os.path.samestat(os.fstat(fh if isinstance(fh, int) else fh.fileno()), os.stat(path))
+        return os.path.samestat(os.fstat(fh.fileno()), os.stat(path))
     except FileNotFoundError:
         return False
 
@@ -503,7 +510,7 @@ def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
                 old[path] = _kept(places[path], temporary)
                 os.replace(temporary, places[path])
             for path in files if not locked else ():
-                if not _is_ours(places[path], ready[path][1], files[path]):
+                if _content(places[path]) != files[path]:
                     raise OSError(f"another program wrote {path} at the same time; run this again")
         except BaseException:
             hold()
@@ -511,8 +518,8 @@ def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
                 _put_back(places[path], kept, *ready[path], files[path], locked=locked)
             raise
         finally:
-            for temporary, _made in ready.values():
-                _remove(temporary)
+            for path, (temporary, _made) in ready.items():
+                _drop(temporary, files[path])
         for path, kept in old.items():
             if kept is not None:
                 _remove(kept)
@@ -538,25 +545,15 @@ def _folders_locked(folders: Collection[str]) -> Iterator[bool]:
                 os.close(fd)
         for _place, (fd, folder) in sorted(opened.items()):
             locked = _lock(fd, folder, writing=True, what="the output folder") and locked
-        for folder in folders:
-            place = place_of(Place(os.path.join(folder, "")))  # also one that could not be opened
-            if any(name == folder and not _is_at(fd, place) for fd, name in opened.values()):
-                raise OSError(errno.EBUSY, "the output folder was replaced during the wait", folder)
+        for fd, folder in opened.values():  # the wait may have been long
+            if not os.path.samestat(os.fstat(fd), os.lstat(folder)):
+                raise OSError(errno.EBUSY, "the output folder was replaced meanwhile; run this again", folder)
         yield locked
     finally:
         for fd, _folder_name in opened.values():
             if fcntl is not None:
                 _unlock(fd)  # closing is not enough if another thread has started a process meanwhile
             os.close(fd)
-
-
-def _is_ours(path: str, made: os.stat_result | None, content: bytes | None = None) -> bool:
-    """Whether the file at `path` is the one we made or, if `content` is given, holds the same."""
-    try:
-        same = made is not None and os.path.samestat(os.lstat(path), made)
-        return same or (content is not None and Path(path).read_bytes() == content)
-    except OSError:
-        return False
 
 
 def _kept(path: str, temporary: str) -> str | None:
@@ -575,7 +572,9 @@ def _kept(path: str, temporary: str) -> str | None:
 def _second(path: str, name: str) -> None:
     try:
         return os.link(path, name, follow_symlinks=False)
-    except (OSError, NotImplementedError):  # if the name is taken, the next one says so as well
+    except FileExistsError:  # another name may do, without any reading
+        raise
+    except (OSError, NotImplementedError):
         if os.path.islink(path):
             return os.symlink(os.readlink(path), name)
     with open(path, "rb") as old, open(name, "xb", opener=lambda n, how: os.open(n, how, 0o600)) as new:
@@ -595,8 +594,7 @@ def _put_back(
     """Undo our own replacement, if it happened. Someone else's newer file stays. In doubt the old one
     is kept and named."""
     try:
-        place_of(path)
-        there = Path(path).read_bytes()
+        there = _content(path)
         same = os.path.samestat(os.lstat(path), made)  # not on every disk does a file keep its number
     except OSError:
         there, same = None, False

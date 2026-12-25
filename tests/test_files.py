@@ -30,7 +30,6 @@ from checkseal.bundle import canonical_manifest
 from checkseal.files import append_whole, written_together
 from checkseal.model import Enforced, EnforcedProof
 from checkseal.seal import Seal
-from checkseal.sign import local
 from checkseal.sign.base import SigningTier
 from checkseal.sign.local import LocalKeySigner, write_private_pem
 from checkseal.store import CheckResult, JsonlSealStore, readable_payload
@@ -711,7 +710,7 @@ def test_the_old_file_is_put_back_or_kept_and_named(tmp_path, monkeypatch, capsy
         os.path, "samestat", lambda one, two: stat.S_ISDIR(one.st_mode) and one.st_ino == two.st_ino
     )
     if at_place == "unreadable":
-        monkeypatch.setattr(Path, "read_bytes", _fail)
+        monkeypatch.setattr(checkseal.files, "_content", lambda path: b"" if "/." in path else None)
     _after_replace(monkeypatch, 1, manifest.unlink if at_place == "gone" else lambda: None, fails=True)
     with pytest.raises(OSError, match="no space"):
         _run(new)
@@ -727,7 +726,7 @@ def test_the_old_file_is_put_back_or_kept_and_named(tmp_path, monkeypatch, capsy
 
 
 @pytest.mark.parametrize("links", [True, False])
-@pytest.mark.parametrize("old_is_link", [False, True])
+@pytest.mark.parametrize("old_is_link", [False, True, None])
 def test_a_taken_backup_name_is_left_alone(tmp_path, monkeypatch, links, old_is_link):
     new, real, taken = _pair(tmp_path, "A"), checkseal.files._temporary_beside, []  # noqa: SLF001
     victim = tmp_path / "victim"
@@ -735,6 +734,11 @@ def test_a_taken_backup_name_is_left_alone(tmp_path, monkeypatch, links, old_is_
     if old_is_link:
         (tmp_path / "target").write_bytes(b"old")
         _ = [(os.unlink(path), os.symlink(tmp_path / "target", path)) for path in new]
+
+    if old_is_link is None:  # it cannot be read, but linked
+        monkeypatch.setattr("builtins.open", lambda *_a, **_k: 1 / 0) if links else pytest.skip(
+            "cannot be kept"
+        )
 
     def beside(path):
         fd, name = real(path)
@@ -749,62 +753,65 @@ def test_a_taken_backup_name_is_left_alone(tmp_path, monkeypatch, links, old_is_
     with pytest.raises(OSError, match="no space"):
         _run(new)
     assert [(p.is_symlink(), p.read_bytes()) for p in taken] == [(True, b"not ours"), (False, b"not ours")]
-    assert [(Path(p).is_symlink(), Path(p).read_bytes()) for p in new] == [(old_is_link, b"old")] * 2
+    assert [(Path(p).is_symlink(), Path(p).read_bytes()) for p in new] == [(bool(old_is_link), b"old")] * 2
 
 
-@pytest.mark.parametrize("change", ["link turned", "folder replaced by a link"])
 @pytest.mark.parametrize(
     ("command", "during"), [(c, "check_outputs") for c in WRITES] + [("seal-keyless", "")]
 )
-def test_what_is_written_is_what_was_checked(tmp_path, signed, monkeypatch, capsys, command, during, change):
+def test_what_is_written_is_what_was_checked(tmp_path, signed, monkeypatch, command, during):
     files, checked, other = _files(tmp_path, command), tmp_path / "checked", tmp_path / "other"
     _ = checked.mkdir(), other.mkdir(), (tmp_path / "way").symlink_to(checked)
     files |= {name: tmp_path / "way" / name for name in WRITES[command]}
     place, name = (checkseal.__main__, during) if during else (checkseal.seal, "sign_keyless")
-    real, turned = getattr(place, name), change == "link turned"
+    real = getattr(place, name)
 
-    def then_change(*args, **kwargs):
-        monkeypatch.setattr(place, name, real)
-        done, moved = real(*args, **kwargs), tmp_path / ("way" if turned else "checked")
-        moved.rename(tmp_path / "moved")
-        moved.symlink_to(other)
+    def then_turn_the_link(*args, **kwargs):
+        done = real(*args, **kwargs)
+        _ = (tmp_path / "way").unlink(), (tmp_path / "way").symlink_to(other)
         return done
 
-    monkeypatch.setattr(place, name, then_change)
-    assert main(_command(command, files)) == (0 if turned else 2)
-    assert {p.name for p in checked.iterdir()} == ({*WRITES[command]} if turned else set())
-    assert not list(other.iterdir())
-    assert turned or not signed or '\n{"public": "seal"}\n-----END' in capsys.readouterr().err
+    monkeypatch.setattr(place, name, then_turn_the_link)
+    assert main(_command(command, files)) == 0
+    assert {p.name for p in checked.iterdir()} == {*WRITES[command]} and not list(other.iterdir())
 
 
 @pytest.mark.skipif(checkseal.files.fcntl is None, reason="needs file locks")
-@pytest.mark.parametrize(
-    "job", ["store", "keygen", "put back", "pair", "pair, folder", "seal", "seal, folder"]
-)
-def test_a_folder_swapped_meanwhile_is_noticed(tmp_path, monkeypatch, capsys, job):
-    checked, other = tmp_path / "checked", Path(shutil.copytree(FIXTURE_BUNDLE, tmp_path / "other"))
-    _ = checked.mkdir(), job == "store" or (other / "x").write_bytes(b"new")  # a new store in a bundle
-    before = _snapshot(other)
-    place = checkseal.files.check_outputs({"--x": str(checked / "x")}, {}, grows=["--x"])["--x"]
-    owner, name = (local, "write_public_pem") if job == "keygen" else (checkseal.files.fcntl, "flock")
+@pytest.mark.parametrize("by_link", [True, False])
+@pytest.mark.parametrize("job", [_run, lambda new: checkseal.files.write_after(*new, lambda: pytest.fail())])
+def test_a_folder_replaced_during_the_wait_is_noticed(tmp_path, monkeypatch, job, by_link):
+    checked, other, real = tmp_path / "checked", tmp_path / "other", checkseal.files.fcntl.flock
+    _ = checked.mkdir(), other.mkdir()
 
-    def change(*args):
+    def flock(fd, how):
         monkeypatch.undo()
         checked.rename(tmp_path / "moved")
-        other.rename(checked) if "folder" in job else checked.symlink_to(other)
-        return args and getattr(owner, name)(*args)
+        checked.symlink_to(other) if by_link else other.rename(checked)
+        return real(fd, how)
 
-    monkeypatch.setattr(owner, name, change)
-    if job == "put back":
-        monkeypatch.undo(), _after_replace(monkeypatch, 1, change, fails=True)
-    with pytest.raises(OSError, match="replaced|no space"):
-        {
-            "store": lambda: JsonlSealStore(place).append(CheckResult(make_subject(), make_entry())),
-            "keygen": lambda: main(["keygen", f"--out={place}", f"--pub={checked / 'pub'}"]) == 2 and _fail(),
-            "put back": lambda: _run({place: b"new", str(checked / "y"): b"new"}),
-            "pair": lambda: _run({place: b"new"}),
-            "seal": lambda: checkseal.files.write_after(place, lambda: pytest.fail("signed")),
-        }[job.split(",")[0]]()
-    assert _snapshot(checked.resolve()) == before
-    if job == "keygen":  # the new private key is where it was made, and the error says so
-        assert local.load_private_signer(str(tmp_path / "moved/x")) and place in capsys.readouterr().err
+    monkeypatch.setattr(checkseal.files.fcntl, "flock", flock)
+    with pytest.raises(OSError, match="replaced"):
+        job({str(checked / "x"): b"new"})
+    assert not list(checked.iterdir())
+
+
+@pytest.mark.parametrize("turned", ["way", "store"])
+def test_a_store_is_the_file_that_was_checked(tmp_path, turned):
+    (tmp_path / "way").symlink_to(tmp_path / "store")
+    place = checkseal.files.check_outputs({"--x": str(tmp_path / "way")}, {}, grows=["--x"])["--x"]
+    (tmp_path / turned).unlink(missing_ok=True)
+    (tmp_path / turned).symlink_to(new := tmp_path / "in a bundle")
+    with nullcontext() if turned == "way" else pytest.raises(OSError):
+        append_whole(place, lambda _: ROW)
+    assert not new.exists()
+
+
+@pytest.mark.parametrize("other", [lambda p: p.symlink_to("nowhere"), lambda p: p.write_bytes(b"other")])
+def test_a_seal_is_only_said_to_be_where_it_is(tmp_path, monkeypatch, capsys, other):
+    def replace(temporary, _path):
+        _ = os.unlink(temporary), other(Path(temporary)), _fail()
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(OSError, match="no space"):
+        checkseal.files.write_after(str(tmp_path / "out"), lambda: b"seal")
+    assert "\nseal\n-----END" in capsys.readouterr().err and len(list(tmp_path.iterdir())) == 1

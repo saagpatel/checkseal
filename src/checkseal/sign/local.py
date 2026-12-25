@@ -91,8 +91,8 @@ class LocalKeyVerifier(SignatureVerifier):
 
 
 @undisturbed()
-def _write_new_file(path: str, content: bytes, *, private: bool) -> os.stat_result:
-    """Write a new file. Never replaces one, and leaves none after a failure.
+def _write_new_file(path: str, content: bytes, *, private: bool) -> Callable[[], None]:
+    """Write a new file. Never replaces one, and leaves none after a failure. Gives its undo.
 
     On Unix a private file is mode 600 from the moment it exists. Windows has no such mode:
     there the file gets the permissions of its folder.
@@ -102,7 +102,6 @@ def _write_new_file(path: str, content: bytes, *, private: bool) -> os.stat_resu
     # O_BINARY exists only on Windows, which otherwise rewrites the line ends.
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, mode)
-    made = os.fstat(fd)
     try:
         # A umask can only take bits away from 600; this puts the owner's own back.
         # Windows has no fchmod before Python 3.13.
@@ -110,21 +109,17 @@ def _write_new_file(path: str, content: bytes, *, private: bool) -> os.stat_resu
             os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as fh:
             fd = -1
-            try:
-                fh.write(content)
-                fh.flush()
-            finally:
-                made = os.fstat(fh.fileno())  # on FAT and exFAT a file gets its number with its first bytes
+            fh.write(content)
     except BaseException:
         # Close first: Windows cannot delete an open file.
         if fd >= 0:
             os.close(fd)
-        remove_made(path, made)
+        remove_made(path, content, begun=True)
         raise
-    return made
+    return lambda: remove_made(path, content)
 
 
-def write_private_pem(signer: LocalKeySigner, path: str) -> os.stat_result:
+def write_private_pem(signer: LocalKeySigner, path: str) -> Callable[[], None]:
     """Write the private key to a new file that only its owner can read (see _write_new_file)."""
     from cryptography.hazmat.primitives import serialization
 
