@@ -120,10 +120,11 @@ def resolve_enforced_proof(
         return ProofResolution(False, "proof resolution requires an explicit root or supplied resolver")
     try:
         raw = loader(proof.uri)
+        digest = sha256_hex(raw)
     except Exception as exc:
         return ProofResolution(False, f"proof unresolvable ({type(exc).__name__}): {exc}")
 
-    if sha256_hex(raw) != proof.sha256:
+    if digest != proof.sha256:
         return ProofResolution(
             False, "gate unproven: proof content digest does not match enforced_proof.sha256"
         )
