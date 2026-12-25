@@ -710,7 +710,9 @@ def test_the_old_file_is_put_back_or_kept_and_named(tmp_path, monkeypatch, capsy
         os.path, "samestat", lambda one, two: stat.S_ISDIR(one.st_mode) and one.st_ino == two.st_ino
     )
     if at_place == "unreadable":
-        monkeypatch.setattr(checkseal.files, "_content", lambda path: b"" if "/." in path else None)
+        monkeypatch.setattr(
+            checkseal.files, "_content", lambda path: b"" if Path(path).name.startswith(".") else None
+        )
     _after_replace(monkeypatch, 1, manifest.unlink if at_place == "gone" else lambda: None, fails=True)
     with pytest.raises(OSError, match="no space"):
         _run(new)
