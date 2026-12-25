@@ -19,6 +19,7 @@ RECEIPT = ARTIFACTS / "operant-j-gemini-refusal-probe.vcr.jsonl"
 MANIFEST = ARTIFACTS / "harnessbench-semantic-clean-room.config-manifest.json"
 REPORT = ARTIFACTS / "harnessbench-semantic-clean-room.v1.json"
 HARNESS = ["--subject", str(MANIFEST), "--report", str(REPORT), "--report-uri", "r.json"]
+HARNESS += ["--as-of", "2026-08-16"]
 HOSTILE = "a'; touch pwned; echo '$(touch pwned)"
 
 
@@ -51,10 +52,13 @@ def test_a_judge_name_cannot_put_code_into_the_printed_command(tmp_path):
 
 def test_the_harness_example_prints_a_command_that_can_be_pasted(tmp_path):
     store = str(tmp_path / "a store")
-    done = _run(tmp_path, "seal_harness_config.py", HARNESS + ["--name", HOSTILE, "--store", store])
+    report = tmp_path / "r.json"
+    report.write_text(json.dumps({**json.loads(REPORT.read_text(encoding="utf-8")), "subject": HOSTILE}))
+    arguments = [str(report) if word == str(REPORT) else word for word in HARNESS]
+    done = _run(tmp_path, "seal_harness_config.py", arguments + ["--store", store])
     assert done.returncode == 0, done.stderr
     options = _printed_options(done.stdout)
-    assert (options["name"], options["store"]) == (HOSTILE, store)
+    assert (options["name"], options["store"]) == (f"harnessbench-{HOSTILE}", store)
 
 
 @pytest.mark.parametrize(

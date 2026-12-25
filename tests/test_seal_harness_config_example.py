@@ -11,14 +11,15 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "examples" / "artifacts"
 SUBJECT = ARTIFACTS / "harnessbench-semantic-clean-room.config-manifest.json"
 REPORT = ARTIFACTS / "harnessbench-semantic-clean-room.v1.json"
+AS_OF = ("--as-of", "2026-08-16")
 MISSING = object()
 
 
-def _produce(tmp_path: Path, report: Path) -> tuple[subprocess.CompletedProcess[str], Path]:
+def _produce(tmp_path: Path, report: Path, *more: str) -> tuple[subprocess.CompletedProcess[str], Path]:
     store = tmp_path / "store.jsonl"
     command = [sys.executable, str(ROOT / "examples" / "seal_harness_config.py")]
     command += ["--subject", str(SUBJECT), "--report", str(report)]
-    command += ["--report-uri", "report.json", "--store", str(store)]
+    command += ["--report-uri", "report.json", "--store", str(store), *(more or AS_OF)]
     return subprocess.run(command, capture_output=True, text=True, timeout=60), store
 
 
@@ -70,3 +71,22 @@ def test_a_report_without_a_real_passing_score_is_refused(tmp_path: Path, ees: o
     assert result.returncode != 0
     assert "refusing to seal" in result.stderr
     assert not store.exists()
+
+
+def test_the_labels_come_from_the_report(tmp_path: Path) -> None:
+    def run(change: dict[str, object], *more: str) -> tuple[int, dict[str, object]]:
+        report = {**json.loads(REPORT.read_text(encoding="utf-8")), **change}
+        (tmp_path / "store.jsonl").unlink(missing_ok=True)
+        (tmp_path / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        result, store = _produce(tmp_path, tmp_path / "report.json", *more)
+        assert store.exists() is (result.returncode == 0), result.stderr
+        return result.returncode, json.loads(store.read_text()) if store.exists() else {}
+
+    code, row = run({"subject": "other", "generated_date": "2026-09-01"}, "--name", "harnessbench-other")
+    assert (code, row.get("created_at")) == (0, "2026-09-01T00:00:00Z")
+    assert '"name":"harnessbench-other"' in str(row["payload"])
+    assert run({}, *AS_OF, "--name", "someone else")[0] != 0
+    assert run({"generated_date": "2026-09-01"}, *AS_OF)[0] != 0
+    assert run({}, "--name", "harnessbench-semantic-clean-room")[0] != 0  # no date anywhere
+    for change in ({"subject": None}, {"subject": ""}, {"corpus_version": None}):
+        assert run(change, *AS_OF)[0] != 0, change
