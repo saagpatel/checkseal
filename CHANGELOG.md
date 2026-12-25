@@ -11,6 +11,7 @@ Compared with 0.1.1.
   - Library (`verify_local_seal`, `verify_keyless_seal`, `resolve_enforced_proof`): `loader` is now `None` by default. Pass a function that takes the URI and returns the report's bytes. `checkseal.hbresolve.default_report_loader` still opens any local path, as before, so use it only for seals you trust.
 - The `keyless` extra now needs `sigstore` 4.5.1 or later, below 5. It was 3.x. The newer version drops a vulnerable dependency.
 - `checkseal keygen` no longer overwrites an existing file, neither with `--out` nor with `--pub`. It stops with an error, so choose a new name or move the old file away first. New private keys are readable only by you on macOS and Linux. On Windows the file gets the permissions of its folder, so choose a folder only you can open. Keys made with an older version may be readable by other accounts on the same computer; `chmod 600 KEYFILE` fixes that. If `keygen` fails, it leaves no private key behind, and `--out` and `--pub` must be different files.
+- `seal-keyless` checks that it can write in the output folder before it signs. A mistyped `--out` no longer leaves a public log entry without a seal.
 - Seal files are written to a temporary file in the same folder, which then takes the name given with `--out`. So:
   - The file is readable only by you (mode 600). If a web server or another user must read it, run `chmod 644` on it.
   - `--out /dev/stdout` no longer works. Write to a file, then print that file.

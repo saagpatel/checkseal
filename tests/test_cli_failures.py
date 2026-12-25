@@ -147,6 +147,45 @@ def test_a_broken_store_prints_one_line_and_exits_2(tmp_path, capsys, line):
     assert error.count("\n") == 1 and "line 1" in error
 
 
+@pytest.mark.parametrize("out", ["missing/seal.json", "folder"])
+def test_nothing_is_signed_publicly_before_the_output_can_be_written(tmp_path, monkeypatch, out):
+    import checkseal.seal
+    from checkseal.store import CheckResult, JsonlSealStore
+
+    (tmp_path / "folder").mkdir()
+    artifact, store = tmp_path / "a", tmp_path / "t0.jsonl"
+    artifact.write_bytes(b"body")
+    JsonlSealStore(str(store)).append(CheckResult(make_subject(b"body"), make_entry()))
+    signed = []
+
+    def record(predicate, **_kwargs):
+        signed.append(predicate)
+        raise AssertionError("signed before the output was ready")
+
+    monkeypatch.setattr(checkseal.seal, "sign_keyless", record)
+    command = ["seal-keyless", "--store", str(store), "--subject", str(artifact), "--name", "n"]
+    assert main([*command, "--out", str(tmp_path / out)]) == 2
+    assert signed == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "folder", "t0.jsonl"]
+
+
+def test_a_failed_public_signature_leaves_no_file(tmp_path, monkeypatch):
+    import checkseal.seal
+    from checkseal.store import CheckResult, JsonlSealStore
+
+    artifact, store = tmp_path / "a", tmp_path / "t0.jsonl"
+    artifact.write_bytes(b"body")
+    JsonlSealStore(str(store)).append(CheckResult(make_subject(b"body"), make_entry()))
+
+    def refuse(_predicate, **_kwargs):
+        raise VCRError("no credential")
+
+    monkeypatch.setattr(checkseal.seal, "sign_keyless", refuse)
+    command = ["seal-keyless", "--store", str(store), "--subject", str(artifact), "--name", "n"]
+    assert main([*command, "--out", str(tmp_path / "s")]) == 2
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "t0.jsonl"]
+
+
 @pytest.mark.parametrize("with_manifest", [True, False])
 def test_the_printed_hint_makes_a_seal_that_keeps_the_subject(tmp_path, capsys, with_manifest):
     import shlex

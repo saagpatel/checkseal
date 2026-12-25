@@ -17,7 +17,9 @@ import os
 import shlex
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import IO
 
 from .digest import sha256_file
 from .hbresolve import ReportLoader, default_report_loader
@@ -29,20 +31,21 @@ from .verify import verify_local_seal
 REEXEC_TIMEOUT_SECONDS = 30
 
 
-def _write_atomic(path: str, content: str | bytes) -> None:
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, temporary = tempfile.mkstemp(prefix=".checkseal-", dir=directory)
+@contextmanager
+def _atomic_output(path: str) -> Iterator[IO[bytes]]:
+    """A temporary file in the same folder that takes the name `path` once the block succeeds.
+
+    Entering fails when the folder cannot be written, so work that cannot be undone, such as
+    a public signature, belongs inside the block. After a failure nothing is left behind.
+    """
+    if os.path.isdir(path):
+        raise IsADirectoryError(errno.EISDIR, "the output is a folder", path)
+    fd, temporary = tempfile.mkstemp(prefix=".checkseal-", dir=os.path.dirname(os.path.abspath(path)))
     try:
-        if isinstance(content, bytes):
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(content)
-                fh.flush()
-                os.fsync(fh.fileno())
-        else:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(content)
-                fh.flush()
-                os.fsync(fh.fileno())
+        with os.fdopen(fd, "wb") as fh:
+            yield fh
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(temporary, path)
     except BaseException:
         try:
@@ -50,6 +53,11 @@ def _write_atomic(path: str, content: str | bytes) -> None:
         except FileNotFoundError:
             pass
         raise
+
+
+def _write_atomic(path: str, content: str | bytes) -> None:
+    with _atomic_output(path) as fh:
+        fh.write(content.encode("utf-8") if isinstance(content, str) else content)
 
 
 def _cmd_keygen(args: argparse.Namespace) -> int:
@@ -230,8 +238,10 @@ def _cmd_seal_keyless(args: argparse.Namespace) -> int:
         media_type=args.media_type,
     )
     predicate = assemble(JsonlSealStore(args.store), subject)
-    seal = sign_keyless(predicate, identity_token=args.identity_token)
-    _write_atomic(args.out, seal.bundle_json or "")
+    # Signing adds a permanent public log entry, so the output comes first.
+    with _atomic_output(args.out) as fh:
+        seal = sign_keyless(predicate, identity_token=args.identity_token)
+        fh.write((seal.bundle_json or "").encode("utf-8"))
     print(f"keyless-sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
     return 0
 
