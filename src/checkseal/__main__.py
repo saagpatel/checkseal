@@ -37,8 +37,19 @@ REEXEC_TIMEOUT_SECONDS = 30
 
 def _say(*lines: object, file: TextIO | None = None) -> None:
     """Print lines that may hold names, ids, paths or reasons from files: each stays one line."""
-    for line in lines:
-        print(one_line(line), file=file)
+    encoding = getattr(file or sys.stdout, "encoding", None) or "utf-8"
+    for line in lines:  # a character that the output cannot show becomes a code, not an error
+        print(one_line(line).encode(encoding, "backslashreplace").decode(encoding), file=file)
+
+
+def _say_done(*lines: object) -> None:
+    """Tell what was done. The files are written, perhaps signed publicly, so this never fails."""
+    try:
+        _say(*lines)
+        if sys.stdout is not None:
+            sys.stdout.flush()
+    except (OSError, ValueError):  # the reader has gone, or the disk behind the output is full
+        sys.stdout = None  # else Python tries again at its end and exits with 120
 
 
 def _cmd_keygen(args: argparse.Namespace) -> int:
@@ -55,7 +66,7 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
         except BaseException:
             os.unlink(args.out)  # brand new and unused; left behind it would block a second try
             raise
-    _say(f"wrote T1 private key {args.out} (keyid {signer.keyid})")
+    _say_done(f"wrote T1 private key {args.out} (keyid {signer.keyid})")
     return 0
 
 
@@ -83,7 +94,7 @@ def _cmd_seal(args: argparse.Namespace) -> int:
     signer = load_private_signer(args.key)
     seal = sign_local(predicate, signer, public=False)
     write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
-    _say(f"sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
+    _say_done(f"sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
     return 0
 
 
@@ -279,7 +290,7 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
     new = store.append_new(results)
     if new < n:
         done.append(f"{n - new} of {n} were already in the store and were not stored again")
-    _say(*done)
+    _say_done(*done)
     return 0
 
 
@@ -312,7 +323,7 @@ def _cmd_seal_keyless(args: argparse.Namespace) -> int:
         return (seal.bundle_json or "").encode("utf-8")
 
     write_after(args.out, sign)
-    _say(f"keyless-sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
+    _say_done(f"keyless-sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
     return 0
 
 
