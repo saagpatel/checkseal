@@ -7,8 +7,31 @@ that over-claims. The verifier re-checks the tier-dependent ones (see verifier).
 
 from __future__ import annotations
 
-from .model import Authority, CheckEntry, Enforced, Grade, Predicate, Subject, SubjectKind, VCRError
+from .model import (
+    Authority,
+    CheckEntry,
+    Enforced,
+    Grade,
+    Predicate,
+    Subject,
+    SubjectKind,
+    VCRError,
+    check_ran_at,
+)
 from .trust import check_invariant_e1, check_reviewer_grade
+
+
+def check_sealable(predicate: Predicate, *, public: bool) -> None:
+    """Every rule for a seal over this subject. The sealer asks for all checks together, a store
+    for each one before it is kept. Raises VCRError.
+    """
+    from .profile_agent_tooling import is_agent_tooling_subject, validate_agent_tooling_profile
+
+    validate_n1_profile(predicate, public=public)
+    if is_agent_tooling_subject(predicate.subject.kind, predicate.subject.media_type):
+        validate_agent_tooling_profile(predicate, public=public)
+    for entry in predicate.checks:
+        check_ran_at(entry)
 
 
 def check_config_is_subject(subject: Subject, entry: CheckEntry) -> None:

@@ -15,8 +15,8 @@ from typing import Any
 from .digest import canonical_bytes
 from .dsse import PAYLOAD_TYPE, Envelope
 from .json_utils import loads_unique_json
-from .model import NotSigned, Predicate, Subject, VCRError, check_ran_at, plain_text
-from .profile import validate_n1_profile
+from .model import NotSigned, Predicate, Subject, VCRError, plain_text
+from .profile import check_sealable
 from .sign.base import Signer, SigningTier
 from .statement import parse_statement, statement_bytes
 from .store import CheckResult, SealStore, effective_entry, results_in
@@ -156,16 +156,10 @@ def _prepared(predicate: Predicate, *, public: bool) -> tuple[bytes, dict[str, A
 
     Raises VCRError when the verifier would refuse to read them or a rule for sealing is broken.
     """
-    from .profile_agent_tooling import is_agent_tooling_subject, validate_agent_tooling_profile
-
     payload = statement_bytes(predicate)
     statement: dict[str, Any] = loads_unique_json(payload)
     written = parse_statement(statement)
-    validate_n1_profile(written, public=public)
-    if is_agent_tooling_subject(written.subject.kind, written.subject.media_type):
-        validate_agent_tooling_profile(written, public=public)
-    for entry in written.checks:
-        check_ran_at(entry)
+    check_sealable(written, public=public)
     return payload, statement
 
 

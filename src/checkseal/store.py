@@ -32,7 +32,8 @@ from typing import Any, Protocol, runtime_checkable
 from .digest import StrPath, canonical_bytes
 from .files import append_whole, read_whole
 from .json_utils import loads_unique_json
-from .model import Authority, CheckEntry, Subject, VCRError, _require, check_ran_at, plain_text
+from .model import Authority, CheckEntry, Predicate, Subject, VCRError, _require, plain_text
+from .profile import check_sealable
 
 
 @dataclass(frozen=True)
@@ -96,10 +97,11 @@ def reads_its_own_way(store: SealStore, base: type) -> bool:
 
 def readable_payload(result: CheckResult) -> str:
     """The canonical JSON to store. Raises VCRError for a result that reading or sealing would
-    refuse: one such row in an append-only store would block every later seal from it."""
-    check_ran_at(result.entry)
+    refuse: one such row in an append-only store would block every later seal from it. What only
+    a public seal needs is left to the sealer."""
     payload = canonical_bytes(result.to_jsonable()).decode("utf-8")
-    CheckResult.from_jsonable(loads_unique_json(payload))
+    written = CheckResult.from_jsonable(loads_unique_json(payload))
+    check_sealable(Predicate(subject=written.subject, checks=[written.entry]), public=False)
     return payload
 
 
