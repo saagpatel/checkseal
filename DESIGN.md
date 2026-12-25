@@ -46,6 +46,9 @@ store behind a narrow `SealStore` interface deliberately shaped to be satisfiabl
 by a VL `LedgerAdapter`. The optional adapter exists in `src/checkseal/vlstore.py`;
 it is not wired into the CLI or currently scheduled for expansion. VL's retention
 (VL-4) and provenance typing (VL-1) remain the reasons to choose it for a fleet.
+When a store recorded a different trust than the payload claims, the lower one goes into the
+seal and the stored payload stays as it was. So an `operator` claim that VL lowered to `agent`
+cannot back grade C evidence until an operator promotes the record in the ledger.
 
 **D2 — Serialization → standalone `.intoto.jsonl`, DSSE-wrapped.** in-toto's
 native form; C2PA embedding reserved as a pluggable backend (Risk #2 mitigation

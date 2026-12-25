@@ -16,6 +16,7 @@ from checkseal.model import (
 )
 from checkseal.profile import validate_n1_profile
 from checkseal.statement import build_statement, parse_statement, statement_bytes
+from checkseal.store import CheckResult, JsonlSealStore
 from checkseal.trust import check_invariant_e1, render_trust_floor, trust_floor
 from conftest import make_entry, make_subject
 
@@ -113,3 +114,32 @@ def test_profile_grade_c_needs_operator():
     pred = Predicate(subject=make_subject(), checks=[entry])
     with pytest.raises(VCRError, match="grade C"):
         validate_n1_profile(pred, public=False)
+
+
+def test_a_jsonl_row_with_lower_trust_than_its_payload_uses_the_lower_one(tmp_path):
+    import json
+
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    subject = make_subject()
+    store.append(CheckResult(subject, make_entry(authority=Authority.OPERATOR)))
+    assert store.read_for_subject(subject.digest)[0].provenance.authority is Authority.OPERATOR
+
+    row = json.loads(path.read_text())
+    row["source_trust"] = "agent"
+    path.write_text(json.dumps(row) + "\n")
+    assert store.read_for_subject(subject.digest)[0].provenance.authority is Authority.AGENT
+    assert store.read()[0].result().entry.provenance.authority is Authority.OPERATOR
+
+
+def test_a_stored_row_with_a_repeated_member_is_refused(tmp_path):
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    subject = make_subject()
+    store.append(CheckResult(subject, make_entry(result=Result.FAIL)))
+    text = path.read_text()
+    twice = text.replace('\\"result\\":\\"fail\\"', '\\"result\\":\\"fail\\",\\"result\\":\\"pass\\"')
+    assert twice != text
+    path.write_text(twice)
+    with pytest.raises(VCRError, match="duplicate"):
+        store.read_for_subject(subject.digest)

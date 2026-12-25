@@ -38,6 +38,7 @@ Compared with 0.1.1.
 - `--authentic-only` for `verify` and `verify-keyless`: pass a genuine, correctly bound seal even if it records failed checks.
 - `checkseal.operantj` turns an OPERANT-J judge receipt into an observed seal. It reads the receipt once, so the sealed results always belong to the sealed file.
 - The `vl` extra (`pip install 'checkseal[vl]'`) installs `verification-ledger` for the ledger-backed seal store.
+- When a store recorded less trust for a result than the result claims for itself, the seal gets the lower one. The ledger lowers every `operator` result to `agent` on writing, so human attestation (grade C) from it can only be sealed after an operator runs `verification-ledger promote` on the record. The stored result is not changed. A damaged result about the subject now stops sealing instead of being left out.
 - `checkseal.__version__` gives the installed version. In 0.1.1 it wrongly said 0.1.0.
 
 **Releases**

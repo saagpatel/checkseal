@@ -10,6 +10,9 @@ layer, so this interface is deliberately shaped to be satisfiable by a VL
     source_trust  = provenance.authority (operator | agent | ingested)
     durable       = keep past retention pruning
 
+The store's ``source_trust`` and the payload's own claim can differ, because a ledger may
+lower the trust of what is written to it. The lower of the two goes into a seal.
+
 A JSONL store ships here; a VL-backed store is an optional extra post-skeleton,
 where VL's retention (VL-4) and provenance typing (VL-1) earn their place for a
 real fleet. Both satisfy ``SealStore``.
@@ -18,7 +21,7 @@ real fleet. Both satisfy ``SealStore``.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from .digest import canonical_bytes
@@ -54,7 +57,22 @@ class T0Record:
     created_at: str
 
     def result(self) -> CheckResult:
+        """The result exactly as it was stored, with the authority the payload claims."""
         return CheckResult.from_jsonable(loads_unique_json(self.payload))
+
+
+# Most trusted last.
+_TRUST_ORDER = (Authority.INGESTED, Authority.AGENT, Authority.OPERATOR)
+
+
+def effective_entry(entry: CheckEntry, source_trust: Authority) -> CheckEntry:
+    """The entry to seal: its authority is the lower of what it claims and what the store recorded.
+
+    A payload is written by whoever ran the check, so it cannot raise its own trust. The
+    stored payload stays as it is.
+    """
+    authority = min(entry.provenance.authority, source_trust, key=_TRUST_ORDER.index)
+    return replace(entry, provenance=replace(entry.provenance, authority=authority))
 
 
 def readable_payload(result: CheckResult) -> str:
@@ -69,7 +87,9 @@ def readable_payload(result: CheckResult) -> str:
 class SealStore(Protocol):
     def append(self, result: CheckResult, *, durable: bool = True) -> int: ...
     def read(self) -> list[T0Record]: ...
-    def read_for_subject(self, subject_digest: str) -> list[CheckEntry]: ...
+    def read_for_subject(self, subject_digest: str) -> list[CheckEntry]:
+        """The entries to seal, each passed through ``effective_entry``."""
+        ...
 
 
 class JsonlSealStore(SealStore):
@@ -120,7 +140,7 @@ class JsonlSealStore(SealStore):
         for row in self.read():
             res = row.result()  # parse each row once
             if res.subject.digest == subject_digest:
-                out.append(res.entry)
+                out.append(effective_entry(res.entry, row.source_trust))
         return out
 
     def _next_id(self) -> int:

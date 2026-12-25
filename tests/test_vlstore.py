@@ -9,6 +9,7 @@ import pytest
 
 pytest.importorskip("verification_ledger")
 
+from checkseal.digest import canonical_bytes  # noqa: E402
 from checkseal.model import (  # noqa: E402
     Authority,
     Check,
@@ -24,8 +25,10 @@ from checkseal.model import (  # noqa: E402
     Runtime,
     Subject,
     SubjectKind,
+    VCRError,
     Verdict,
 )
+from checkseal.seal import assemble, sign_local  # noqa: E402
 from checkseal.store import CheckResult, JsonlSealStore, SealStore  # noqa: E402
 from checkseal.vlstore import VerificationLedgerSealStore  # noqa: E402
 
@@ -35,14 +38,16 @@ def _result(
     *,
     authority: Authority = Authority.AGENT,
     ran_at: str = "2026-08-16T00:00:00Z",
+    grade: Grade = Grade.B,
+    check_id: str = "guard/x/destructive-execution",
 ) -> CheckResult:
     subject = Subject(
         kind=SubjectKind.HARNESS_CONFIG.value, digest=digest, name="x", media_type="application/json"
     )
     entry = CheckEntry(
-        check=Check(id="guard/x/destructive-execution", kind=CheckKind.GUARD, version="1", config_ref=digest),
+        check=Check(id=check_id, kind=CheckKind.GUARD, version="1", config_ref=digest),
         verdict=Verdict(result=Result.PASS, enforced=Enforced.OBSERVED),
-        evidence=Evidence(kind=EvidenceKind.LOG_DIGEST, grade=Grade.B, digest="00" * 32),
+        evidence=Evidence(kind=EvidenceKind.LOG_DIGEST, grade=grade, digest="00" * 32),
         runtime=Runtime(ran_at=ran_at, runner=Runner.CI),
         provenance=Provenance(authority=authority),
     )
@@ -78,8 +83,7 @@ def test_agent_trust_roundtrips(tmp_path):
 
 def test_operator_clamped_to_agent_but_payload_preserved(tmp_path):
     # VL-1: an in-band writer cannot mint operator trust, so the record-level trust
-    # clamps to agent. The sealed predicate still carries the payload's own provenance
-    # (operator), unchanged, because the seal is built from the payload.
+    # clamps to agent. The stored payload keeps what the writer claimed, for audit.
     vl = VerificationLedgerSealStore(str(tmp_path / "op.db"))
     vl.append(_result("aa" * 32, authority=Authority.OPERATOR))
     row = vl.read()[0]
@@ -122,3 +126,69 @@ def test_skips_foreign_records_on_a_shared_ledger(tmp_path):
     assert len(rows) == 1
     assert rows[0].result().subject.digest == "aa" * 32
     assert len(vl.read_for_subject("aa" * 32)) == 1
+
+
+def _promote(db: str, record_id: int) -> None:
+    from verification_ledger.ledger import Ledger
+    from verification_ledger.model import Channel
+
+    with Ledger(db) as ledger:
+        assert ledger.promote(record_id, channel=Channel.OUT_OF_BAND).promoted
+
+
+def test_a_clamped_row_cannot_supply_operator_only_evidence(tmp_path, local_signer):
+    db = str(tmp_path / "vl.db")
+    vl = VerificationLedgerSealStore(db)
+    result = _result("aa" * 32, authority=Authority.OPERATOR, grade=Grade.C)
+    record_id = vl.append(result)
+
+    predicate = assemble(vl, result.subject)
+    assert predicate.checks[0].provenance.authority is Authority.AGENT
+    with pytest.raises(VCRError, match="grade C requires operator"):
+        sign_local(predicate, local_signer)
+
+    # Once the operator has promoted the record in the ledger, both sides agree.
+    _promote(db, record_id)
+    predicate = assemble(vl, result.subject)
+    assert predicate.checks[0].provenance.authority is Authority.OPERATOR
+    sign_local(predicate, local_signer)
+
+
+def test_the_stricter_of_payload_and_ledger_trust_wins(tmp_path):
+    from verification_ledger.ledger import Ledger
+    from verification_ledger.model import Trust
+
+    db = str(tmp_path / "vl.db")
+    vl = VerificationLedgerSealStore(db)
+    # Promotion in the ledger does not raise what the payload itself claims.
+    _promote(db, vl.append(_result("aa" * 32, authority=Authority.AGENT)))
+    assert vl.read_for_subject("aa" * 32)[0].provenance.authority is Authority.AGENT
+
+    payload = canonical_bytes(_result("bb" * 32, authority=Authority.AGENT).to_jsonable()).decode()
+    with Ledger(db) as ledger:
+        ledger.write(payload, source_trust=Trust.INGESTED, durable=True)
+    assert vl.read_for_subject("bb" * 32)[0].provenance.authority is Authority.INGESTED
+
+
+def test_a_broken_check_result_is_an_error_for_its_own_subject_only(tmp_path):
+    from verification_ledger.ledger import Ledger
+    from verification_ledger.model import Trust
+
+    db = str(tmp_path / "vl.db")
+    vl = VerificationLedgerSealStore(db)
+    vl.append(_result("aa" * 32))
+    vl.append(_result("bb" * 32))
+    broken = _result("aa" * 32).to_jsonable()
+    broken["check_entry"]["verdict"]["result"] = "failed"  # a failure, misspelled
+    with Ledger(db) as ledger:
+        ledger.write(json.dumps(broken), source_trust=Trust.AGENT, durable=True)
+    with pytest.raises(VCRError, match="record 3"):
+        vl.read_for_subject("aa" * 32)
+    assert len(vl.read_for_subject("bb" * 32)) == 1
+
+
+def test_a_result_that_could_not_be_read_back_is_not_stored(tmp_path):
+    vl = VerificationLedgerSealStore(str(tmp_path / "vl.db"))
+    with pytest.raises(VCRError):
+        vl.append(_result("aa" * 32, check_id="scan/"))
+    assert vl.read() == []
