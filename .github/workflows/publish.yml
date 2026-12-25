@@ -41,11 +41,12 @@ jobs:
           enable-cache: false
 
       # Installing the project would let uv fetch a build tool of its own choice, so the
-      # locked hatchling from the dev extra builds the editable install.
+      # locked hatchling from the dev extra builds it. A plain install, not an editable one:
+      # that needs nothing outside the lock file, and it is what users get.
       - name: Test with the locked dependencies
         run: |
           uv sync --locked --all-extras --no-install-project
-          uv pip install --python .venv/bin/python --no-build-isolation --no-deps --editable .
+          uv pip install --python .venv/bin/python --no-build-isolation --no-deps .
           uv run --no-sync pytest -q
 
   build:
