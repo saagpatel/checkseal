@@ -248,6 +248,13 @@ def test_a_time_without_the_logs_signature_is_never_used(seal, time):
     assert _verify(seal, max_age=None).ok
 
 
+def test_the_time_is_read_the_way_sigstore_reads_it(seal):
+    entry = _log_entry(seal)
+    entry["integrated_time"] = entry.pop("integratedTime")
+    assert _verify(seal, max_age=DAY, now=SIGNED_AT + 60).ok
+    assert not _verify(seal, max_age=DAY).ok
+
+
 def test_no_log_time_at_all_is_refused(seal):
     entry = _log_entry(seal)
     del entry["inclusionPromise"], entry["integratedTime"]

@@ -11,6 +11,8 @@
 - You rely on a PASS: it now needs at least one check that passed, so a seal with only skipped checks fails.
 - You have private keys from an older version: run `chmod 600 KEYFILE` on macOS and Linux.
 
+This version fixes security faults of 0.1.0 and 0.1.1. The [security notice](https://github.com/saagpatel/checkseal/security/advisories) says who is affected.
+
 Everything below is compared with 0.1.1.
 
 **What you may have to change**
