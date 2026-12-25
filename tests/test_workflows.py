@@ -591,6 +591,36 @@ def test_every_seal_workflow_verifies_before_it_uploads():
         assert sign < check < upload, path.name
 
 
+def test_only_a_pushed_tag_reaches_pypi():
+    text = (WORKFLOWS / "publish.yml").read_text(encoding="utf-8")
+    jobs = dict(re.findall(r"^  (\w+):\n((?:    .*\n|\n)+)", text.split("\njobs:\n")[1], flags=re.MULTILINE))
+    guard = "    if: github.event_name == 'push' && github.ref_type == 'tag'\n"
+    assert "\n  workflow_dispatch:\n" in text.split("\npermissions:")[0]
+    assert {name for name, job in jobs.items() if guard in job} == {"publish", "confirm"}
+    assert [name for name, job in jobs.items() if "id-token" in job or "environment:" in job] == ["publish"]
+
+
+@pytest.mark.parametrize(
+    ("event", "tag", "module", "fine"),
+    [
+        ("push", "v1.0", "1.0", True),
+        ("push", "v1.1", "1.0", False),
+        ("push", "v1.0", "1.1", False),
+        ("workflow_dispatch", "main", "1.0", True),
+        ("workflow_dispatch", "main", "1.1", False),
+    ],
+)
+def test_the_versions_must_agree_before_a_release_is_built(tmp_path, event, tag, module, fine):
+    (tmp_path / "src/checkseal").mkdir(parents=True)
+    (tmp_path / "src/checkseal/__init__.py").write_text(f'    __version__ = "{module}"\n')
+    (tmp_path / "uv").write_text("#!/bin/sh\necho 1.0\n")
+    (tmp_path / "uv").chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "TAG": tag, "EVENT": event}
+    script = ["bash", "-eo", "pipefail", "-c", _script("publish.yml", "uv version --short")]
+    done = subprocess.run(script, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert (done.returncode == 0) is fine, done.stdout + done.stderr
+
+
 @pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
 @pytest.mark.parametrize("listed", ["both", "wrong hash", "one missing", "one too many", "none", "no answer"])
 def test_a_release_is_confirmed_only_with_the_two_recorded_files(tmp_path, listed):
