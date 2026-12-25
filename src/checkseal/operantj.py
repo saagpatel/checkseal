@@ -230,8 +230,9 @@ def ingest_operant_j_receipt(
 
     The subject is the receipt file itself, so a seal over it binds these exact results:
     altering the receipt breaks the subject digest at verify time. ``name`` defaults to
-    the judge identity recorded in the receipt, and must be given when that has no usable
-    name. Raises VCRError when the records are not all about one judge or repeat a check id.
+    the judge identity recorded in the receipt. It may only differ, and must be given, when
+    that has no usable name. Raises VCRError when the records are not all about one judge
+    or repeat a check id.
     """
     # One read for both, so the digest always belongs to the results that are sealed,
     # even when something writes to the file meanwhile.
@@ -244,10 +245,13 @@ def ingest_operant_j_receipt(
         if entry.check.id in seen:
             raise VCRError(f"{receipt_path} has check {entry.check.id!r} more than once")
         seen.add(entry.check.id)
-    if name is None:
-        name = judge.get("name")
-        if not isinstance(name, str) or not name:
-            raise VCRError(f"{receipt_path} gives its judge no usable name ({name!r}); pass name=")
+    named = judge.get("name")
+    if isinstance(named, str) and named:
+        if name not in (None, named):
+            raise VCRError(f"{receipt_path} is about {named!r}, not {name!r}")
+        name = named
+    elif name is None:
+        raise VCRError(f"{receipt_path} gives its judge no usable name ({named!r}); pass name=")
     # Route through from_jsonable so the (untrusted) name is length-checked at ingest.
     subject = Subject.from_jsonable(
         {

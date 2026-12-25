@@ -22,7 +22,7 @@ from checkseal.model import (
 from checkseal.profile import validate_n1_profile
 from checkseal.seal import assemble, sign_local
 from checkseal.statement import build_statement, parse_statement, statement_bytes
-from checkseal.store import CheckResult, JsonlSealStore
+from checkseal.store import CheckResult, JsonlSealStore, SealStore
 from checkseal.trust import check_invariant_e1, render_trust_floor, trust_floor
 from checkseal.verify import verify_local_seal
 from conftest import make_entry, make_subject
@@ -269,3 +269,66 @@ def test_a_store_with_two_media_types_for_one_file_says_what_to_do(tmp_path):
     for subject in (plain, typed):
         with pytest.raises(VCRError, match="more than one.*text/markdown.*new store"):
             assemble(store, subject)
+
+
+def _wrong_kind(subject):
+    return replace(subject, kind="harness_config")
+
+
+def test_a_store_that_changes_meanwhile_cannot_skip_the_kind_check(tmp_path, monkeypatch):
+    path = tmp_path / "t0.jsonl"
+    store, subject = JsonlSealStore(str(path)), make_subject()
+    store.append(CheckResult(subject, make_entry()))
+    real = JsonlSealStore._numbered  # noqa: SLF001
+
+    def read_once(self):
+        rows = real(self)
+        path.unlink(missing_ok=True)
+        return rows
+
+    monkeypatch.setattr(JsonlSealStore, "_numbered", read_once)
+    with pytest.raises(VCRError, match="stored for"):
+        assemble(store, _wrong_kind(subject))
+    with pytest.raises(VCRError, match="no stored check-results"):
+        assemble(store, subject)
+
+
+def test_a_store_of_another_make_is_held_to_the_same_rules(tmp_path):
+    """One that has only the three methods of SealStore."""
+    inner, subject = JsonlSealStore(str(tmp_path / "t0.jsonl")), make_subject()
+    inner.append(CheckResult(subject, make_entry(authority=Authority.OPERATOR)))
+    inner.append(CheckResult(make_subject(b"other"), make_entry()))
+
+    class Plain:
+        def __init__(self):
+            self.rows = [replace(row, source_trust=Authority.AGENT) for row in inner.read()]
+
+        def append(self, result, *, durable=True):
+            raise NotImplementedError
+
+        def read(self):
+            return self.rows
+
+        def read_for_subject(self, digest):
+            return [r.result().entry for r in self.read() if r.result().subject.digest == digest]
+
+    assert isinstance(Plain(), SealStore)
+    [entry] = assemble(Plain(), subject).checks
+    assert entry.provenance.authority is Authority.AGENT
+    with pytest.raises(VCRError, match="stored for"):
+        assemble(Plain(), _wrong_kind(subject))
+
+    class Refuses(Plain):
+        def read_for_subject(self, digest):
+            raise VCRError("record 2 is damaged")
+
+    class Hides(Plain):
+        def read_for_subject(self, digest):
+            entries = super().read_for_subject(digest)
+            self.rows = []  # the store changes between the two reads
+            return entries
+
+    with pytest.raises(VCRError, match="record 2 is damaged"):
+        assemble(Refuses(), subject)
+    with pytest.raises(VCRError, match="other checks"):
+        assemble(Hides(), subject)

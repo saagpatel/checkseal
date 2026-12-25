@@ -18,6 +18,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -98,17 +99,13 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 
 def _end(process: subprocess.Popen[bytes]) -> None:
-    """Kill the process and, where process groups exist, the rest of its group. Then clear up."""
+    """Kill the process and, where process groups exist, the rest of its group."""
     if hasattr(os, "killpg"):
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):  # the whole group has already ended
             pass
     process.kill()
-    for pipe in (process.stdout, process.stderr):
-        if pipe is not None:
-            pipe.close()
-    process.wait()
 
 
 @contextmanager
@@ -145,6 +142,7 @@ def _ended_with_us() -> Iterator[Callable[[subprocess.Popen[bytes]], None]]:
     finally:
         for process in registered:
             _end(process)
+            process.wait()
         for number in caught:
             signal.signal(number, signal.SIG_DFL)
         if received and not registered:  # the process never started
@@ -166,20 +164,25 @@ def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
             "CHECKSEAL_CONFIG_REF": entry.check.config_ref or "",
         }
         # A session of its own (ignored on Windows), so the limit also reaches what COMMAND started.
-        with _ended_with_us() as register:
-            process = subprocess.Popen(
-                argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
-            )
-            register(process)
-            try:
-                _, stderr = process.communicate(timeout=REEXEC_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired as exc:
-                tail = (exc.stderr or b"")[-1000:].decode("utf-8", errors="replace")
-                raise TimeoutError(f"timed out after {REEXEC_TIMEOUT_SECONDS}s; stderr tail: {tail}") from exc
-        if process.returncode != 0:
-            tail = stderr[-1000:].decode("utf-8", errors="replace")
-            raise RuntimeError(f"exit {process.returncode}; stderr tail: {tail}")
-        return True
+        # Its messages go to a file, not a pipe: a program left running could hold a pipe open for ever.
+        with tempfile.TemporaryFile() as messages:
+            timed_out = False
+            with _ended_with_us() as register:
+                process = subprocess.Popen(
+                    argv, env=env, stdout=subprocess.DEVNULL, stderr=messages, start_new_session=True
+                )
+                register(process)
+                try:
+                    code = process.wait(timeout=REEXEC_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+            if not timed_out and code == 0:
+                return True
+            messages.seek(max(0, messages.seek(0, os.SEEK_END) - 1000))
+            tail = messages.read(1000).decode("utf-8", errors="replace")
+        if timed_out:
+            raise TimeoutError(f"timed out after {REEXEC_TIMEOUT_SECONDS}s; stderr tail: {tail}")
+        raise RuntimeError(f"exit {code}; stderr tail: {tail}")
 
     return reexecute
 

@@ -19,17 +19,17 @@ on:
         description: "Vendored VCR receipt filename under examples/artifacts/"
         default: "operant-j-gemini-refusal-probe.vcr.jsonl"
       name:
-        description: "Seal subject name (the judge identity)"
-        default: "operant-j/gemini-3.1-pro-high+v1.1"
+        description: "Optional check: the judge named in the receipt. Another name stops the run"
+        default: ""
 
 permissions:
   contents: read
 
 env:
   # A new sitting is just: vendor its receipt under examples/artifacts/, then
-  # dispatch with receipt/name inputs. Defaults reproduce the Gemini seal.
+  # dispatch with it. The seal gets the name of the judge in the receipt.
   RECEIPT: examples/artifacts/${{ inputs.receipt || 'operant-j-gemini-refusal-probe.vcr.jsonl' }}
-  NAME: ${{ inputs.name || 'operant-j/gemini-3.1-pro-high+v1.1' }}
+  NAME: ${{ inputs.name }}
 
 jobs:
   seal:
@@ -55,10 +55,11 @@ jobs:
 
       - name: Mint the public T2 keyless seal
         run: |
+          name="$(python -I .github/stored_name.py oj.jsonl "$RECEIPT" "$NAME")"
           python -I -m checkseal seal-keyless \
             --store oj.jsonl \
             --subject "$RECEIPT" \
-            --name "$NAME" \
+            "--name=$name" \
             --kind artifact \
             --media-type application/x-operant-j-vcr+jsonl \
             --out operant-j.unverified.sigstore.json

@@ -24,7 +24,6 @@ permissions:
 env:
   SUBJECT: examples/artifacts/harnessbench-semantic-clean-room.config-manifest.json
   REPORT: examples/artifacts/harnessbench-semantic-clean-room.v1.json
-  NAME: harnessbench-semantic-clean-room
 
 jobs:
   seal:
@@ -48,14 +47,16 @@ jobs:
             --subject "$SUBJECT" \
             --report "$REPORT" \
             --report-uri "$REPORT" \
+            --as-of 2026-08-16 \
             --store hc.jsonl
 
       - name: Mint the public T2 keyless seal
         run: |
+          name="$(python -I .github/stored_name.py hc.jsonl "$SUBJECT" "")"
           python -I -m checkseal seal-keyless \
             --store hc.jsonl \
             --subject "$SUBJECT" \
-            --name "$NAME" \
+            "--name=$name" \
             --kind harness_config \
             --out harness-config.unverified.sigstore.json
 

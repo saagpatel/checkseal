@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -43,13 +44,16 @@ def _script(workflow: str, command: str) -> str:
 
 
 def _run(script: str, repo: Path, **env: str) -> tuple[int, list[str] | None, str]:
-    """Run a step as GitHub does, with a `python` that only notes its arguments."""
+    """Run a step as GitHub does. `python` only notes its arguments, but the name is really looked up."""
     bin_dir = repo.parent / "bin"
     bin_dir.mkdir(exist_ok=True)
     seen = repo.parent / "seen"
     seen.unlink(missing_ok=True)
     fake = bin_dir / "python"
-    fake.write_text(f"#!/bin/sh\nprintf '%s\\0' \"$@\" > {shlex.quote(str(seen))}\n")
+    fake.write_text(
+        f'#!/bin/sh\n[ "$2" = .github/stored_name.py ] && exec {shlex.quote(sys.executable)} "$@"\n'
+        f"printf '%s\\0' \"$@\" > {shlex.quote(str(seen))}\n"
+    )
     fake.chmod(0o755)
     full = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GITHUB_WORKSPACE": str(repo), **env}
     (repo / "seal.unverified.sigstore.json").touch()  # what the signing step leaves
@@ -65,7 +69,13 @@ def repo(tmp_path):
     root = tmp_path / "repo"
     (root / "reports").mkdir(parents=True)
     (root / "artifact").write_bytes(BODY)
+    _copy_name_script(root)
     return root
+
+
+def _copy_name_script(root: Path) -> None:
+    (root / ".github").mkdir(parents=True)
+    shutil.copy(WORKFLOWS.parent / "stored_name.py", root / ".github")
 
 
 def _reaches_signing(repo: Path, inputs: dict[str, str]) -> tuple[bool, list[list[str]], str]:
@@ -160,13 +170,14 @@ def example(tmp_path):
     """The repository's own enforced example, stored as the seal-harness-config workflow does it."""
     root = tmp_path / "repo"
     shutil.copytree(EXAMPLES, root / "examples")
+    _copy_name_script(root)
     folder = "examples/artifacts"
     subject = f"{folder}/harnessbench-semantic-clean-room.config-manifest.json"
     report = f"{folder}/harnessbench-semantic-clean-room.v1.json"
     command = [sys.executable, "examples/seal_harness_config.py", "--store", "checks.jsonl"]
-    command += ["--subject", subject, "--report", report, "--report-uri", report]
+    command += ["--subject", subject, "--report", report, "--report-uri", report, "--as-of", "2026-08-16"]
     subprocess.run(command, cwd=root, check=True, capture_output=True, timeout=60)
-    inputs = {"store": "checks.jsonl", "subject": subject, "name": "example", "kind": "harness_config"}
+    inputs = {"store": "checks.jsonl", "subject": subject, "name": "", "kind": "harness_config"}
     return root, inputs
 
 
@@ -186,7 +197,10 @@ def test_a_proof_that_cannot_be_found_stops_before_the_public_signature(example,
 
 
 def test_the_trial_seal_is_the_one_that_gets_signed_and_checked(repo):
-    store, subject = JsonlSealStore(str(repo / "store.jsonl")), replace(make_subject(BODY), media_type="a/b")
+    store, subject = (
+        JsonlSealStore(str(repo / "store.jsonl")),
+        replace(make_subject(BODY), media_type="a/b", name="n $(x)"),
+    )
     store.append(CheckResult(subject, make_entry(enforced=Enforced.OBSERVED, result=Result.FAIL)))
     inputs = {"store": "store.jsonl", "subject": "artifact", "name": "n $(x)", "kind": "artifact"}
     reached, calls, output = _reaches_signing(repo, {**inputs, "media_type": "a/b", "proof_root": "reports"})
@@ -294,10 +308,97 @@ def test_the_seal_workflow_signs_every_kind_of_subject(repo, monkeypatch, kind, 
 
 def test_the_media_type_is_passed_as_data(repo):
     odd = "--name x $(touch pwned) `touch pwned`; touch pwned"
+    subject = replace(make_subject(BODY), name="n")
+    JsonlSealStore(str(repo / "store.jsonl")).append(CheckResult(subject, make_entry()))
     arguments = _sign_arguments(repo, "artifact", odd)
     assert f"--media-type={odd}" in arguments
-    assert arguments[arguments.index("--name") + 1] == "n"
+    assert "--name=n" in arguments
     assert not (repo / "pwned").exists()
+
+
+RECEIPTS = sorted((EXAMPLES / "artifacts").glob("operant-j-*.vcr.jsonl"))
+
+
+def _judge(receipt: Path) -> str:
+    return json.loads(receipt.read_text(encoding="utf-8").splitlines()[0])["subject"][0]["name"]
+
+
+@pytest.mark.parametrize("receipt", RECEIPTS, ids=lambda p: p.name)
+def test_a_judge_is_sealed_under_its_own_name_only(repo, receipt):
+    judge, foreign = _judge(receipt), _judge(RECEIPTS[RECEIPTS.index(receipt) - 1])
+    command = [sys.executable, str(EXAMPLES / "seal_operant_j_run.py"), "--receipt", str(receipt), "--store"]
+    for store, name in (("x", foreign), ("y", judge), ("oj.jsonl", None)):
+        options = ["--name", name] if name else []
+        done = subprocess.run([*command, store, *options], cwd=repo, capture_output=True, timeout=60)
+        assert (done.returncode == 0) is (repo / store).exists() is (name != foreign)
+    script = _script("seal-operant-j.yml", "checkseal seal-keyless")
+    for given in ("", judge):
+        code, signed, output = _run(script, repo, RECEIPT=str(receipt), NAME=given)
+        assert code == 0 and signed is not None and f"--name={judge}" in signed, output
+    code, signed, output = _run(script, repo, RECEIPT=str(receipt), NAME=foreign)
+    assert code != 0 and signed is None and "not the name" in output
+
+
+@pytest.mark.parametrize(
+    ("workflow", "store", "file"),
+    [
+        ("seal.yml", "s.jsonl", "artifact"),
+        ("seal-harness-config.yml", "hc.jsonl", "artifact"),
+        ("seal-operant-j.yml", "oj.jsonl", "artifact"),
+        ("seal-skillscan.yml", "t0.jsonl", "subject.manifest.json"),
+    ],
+)
+def test_the_public_name_is_the_stored_one(repo, workflow, store, file):
+    (repo / file).write_bytes(BODY)
+    script = _script(workflow, "checkseal seal-keyless")
+    env = {"CS_STORE": store, "CS_SUBJECT": file, "CS_KIND": "k", "SUBJECT": file, "RECEIPT": file}
+
+    def store_as(*names: str) -> None:
+        (repo / store).unlink(missing_ok=True)
+        for name in names:
+            subject = replace(make_subject(BODY), name=name)
+            JsonlSealStore(str(repo / store)).append(CheckResult(subject, make_entry()))
+
+    odd = '--key x; $(touch pwned) `touch pwned` "é'
+    store_as(odd)
+    code, signed, output = _run(script, repo, **env)
+    assert code == 0 and signed is not None, output
+    assert f"--name={odd}" in signed
+    assert not (repo / "pwned").exists()
+    for names in (["a", "b"], ["two\nlines"], [""]):
+        store_as(*names)
+        code, signed, _ = _run(script, repo, **env)
+        assert (code != 0, signed) == (True, None), names
+
+
+def test_a_foreign_name_stops_before_the_trial_seal(repo):
+    subject = replace(make_subject(BODY), name="n")
+    JsonlSealStore(str(repo / "s")).append(CheckResult(subject, make_entry(enforced=Enforced.OBSERVED)))
+    inputs = {"store": "s", "subject": "artifact", "kind": "artifact"}
+    assert all(_reaches_signing(repo, {**inputs, "name": name})[0] for name in ("", "n"))
+    reached, calls, output = _reaches_signing(repo, {**inputs, "name": "someone else"})
+    assert not reached and "not the name" in output
+    assert not any("seal" in call for call in calls)
+
+
+def test_a_malformed_result_about_another_file_does_not_stop_the_run(repo):
+    store = JsonlSealStore(str(repo / "store.jsonl"))
+    store.append(CheckResult(make_subject(BODY), make_entry(enforced=Enforced.OBSERVED)))
+    store.append(CheckResult(make_subject(b"other"), make_entry(enforced=Enforced.OBSERVED)))
+    text = (repo / "store.jsonl").read_text(encoding="utf-8")
+    first, other = text.splitlines()
+    (repo / "store.jsonl").write_text(f"{first}\n{other.replace('observed', 'nonsense')}\n", encoding="utf-8")
+    script = [sys.executable, "-I", ".github/stored_name.py", "store.jsonl", "artifact", ""]
+    done = subprocess.run(script, cwd=repo, capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout) == (0, make_subject(BODY).name), done.stderr
+
+
+def test_no_workflow_brings_a_name_of_its_own():
+    for workflow in ALL:
+        text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+        names = re.findall(r"^ +(?:CS_)?NAME: (.+)$", text, flags=re.MULTILINE)
+        assert set(names) <= {"${{ inputs.name }}"}, workflow
+        assert re.findall(r"^      name:\n.+\n +default: (.+)$", text, flags=re.MULTILINE) in ([], ['""'])
 
 
 def test_no_input_is_written_into_a_script():

@@ -442,3 +442,12 @@ def test_a_judge_without_a_name_needs_one_from_the_caller(tmp_path, judge):
         ingest_operant_j_receipt(receipt)
     subject, _ = ingest_operant_j_receipt(receipt, name="my own name")
     assert subject.name == "my own name"
+
+
+def test_a_name_other_than_the_judges_is_refused(tmp_path):
+    receipt = _write_receipt(tmp_path / "vcr.jsonl", [_vcr_record("case-one", "pass")])
+    judge = ingest_operant_j_receipt(receipt)[0].name
+    assert ingest_operant_j_receipt(receipt, name=judge)[0].name == judge
+    for other in ("my own name", judge.upper(), f"{judge} ", ""):
+        with pytest.raises(VCRError, match="is about"):
+            ingest_operant_j_receipt(receipt, name=other)

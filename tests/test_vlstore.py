@@ -273,3 +273,13 @@ def test_records_of_other_producers_do_not_stop_sealing(tmp_path, payload):
     with Ledger(db) as ledger:
         ledger.write(payload, source_trust=Trust.AGENT, durable=True)
     assert len(vl.read_for_subject("aa" * 32)) == 1
+
+
+def test_a_ledger_that_changes_meanwhile_cannot_skip_the_kind_check(tmp_path, monkeypatch):
+    vl = VerificationLedgerSealStore(str(tmp_path / "vl.db"))
+    result = _result("aa" * 32)
+    vl.append(result)
+    answers = [vl._rows()]  # noqa: SLF001
+    monkeypatch.setattr(vl, "_rows", lambda: answers.pop() if answers else [])
+    with pytest.raises(VCRError, match="stored for"):
+        assemble(vl, Subject(kind="artifact", digest="aa" * 32, name="x", media_type="application/json"))

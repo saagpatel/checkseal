@@ -79,6 +79,13 @@ def effective_entry(entry: CheckEntry, source_trust: Authority) -> CheckEntry:
     return replace(entry, provenance=replace(entry.provenance, authority=authority))
 
 
+def results_in(rows: Iterable[T0Record], subject_digest: str) -> list[CheckResult]:
+    """The results to seal for one subject, out of one reading of any store."""
+    found = [row for row in rows if claimed_subject(row.payload) in (subject_digest, None)]
+    results = [(row.result(), row.source_trust) for row in found]
+    return [CheckResult(r.subject, effective_entry(r.entry, trust)) for r, trust in results]
+
+
 def readable_payload(result: CheckResult) -> str:
     """The canonical JSON to store. Raises VCRError for a result that reading would refuse:
     one such row in an append-only store would block every later seal from it."""
@@ -106,7 +113,11 @@ class SealStore(Protocol):
     def read(self) -> list[T0Record]: ...
     def read_for_subject(self, subject_digest: str) -> list[CheckEntry]:
         """The entries to seal. None may claim more trust than the store recorded for it:
-        lower it with ``effective_entry``, or refuse."""
+        lower it with ``effective_entry``, or refuse.
+
+        A store may also have ``results_for_subject``, which returns them as ``CheckResult``
+        with the stored subjects. ``assemble`` prefers it; else it calls this method and ``read``, and refuses
+        when the two show different checks."""
         ...
 
 
@@ -169,6 +180,8 @@ class JsonlSealStore(SealStore):
                 if payload not in known:
                     out += _line(next_id + len(ids), result, payload, durable=durable)
                     ids.append(next_id + len(ids))
+                    if only_new:
+                        known.add(payload)
             return out
 
         append_whole(self._path, lines)
@@ -191,24 +204,28 @@ class JsonlSealStore(SealStore):
         return [row for _where, row in self._numbered()]
 
     def read_for_subject(self, subject_digest: str) -> list[CheckEntry]:
-        """Every check entry whose subject digest matches (many checks / one subject).
+        """Every check entry whose subject digest matches (many checks / one subject)."""
+        return [result.entry for result in self.results_for_subject(subject_digest)]
+
+    def results_for_subject(self, subject_digest: str) -> list[CheckResult]:
+        """The same with the stored subjects, from one read of the file.
 
         A malformed result about another subject does not stand in the way. One whose subject
         cannot be read could be about this one, so it raises.
         """
-        out: list[CheckEntry] = []
+        out: list[CheckResult] = []
         for where, row in self._numbered():
             if claimed_subject(row.payload) not in (subject_digest, None):
                 continue
             try:
-                res = row.result()
+                result = row.result()
             except ValueError as exc:
                 raise VCRError(f"{where} holds a malformed check result: {exc}") from exc
             # This store writes both from the same value, so a difference means an edited file.
-            claimed = res.entry.provenance.authority
+            claimed = result.entry.provenance.authority
             if row.source_trust is not claimed:
                 raise VCRError(
                     f"{where} is marked {row.source_trust.value!r}, but its result claims {claimed.value!r}"
                 )
-            out.append(res.entry)
+            out.append(result)
         return out
