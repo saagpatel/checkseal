@@ -231,7 +231,8 @@ def _verify_entries(
                 trusted = False
             else:
                 try:
-                    reexec = "confirmed" if reexecutor(entry) else "FAILED"
+                    # Only True counts: a finished process, for one, is true even when it failed.
+                    reexec = "confirmed" if reexecutor(entry) is True else "FAILED"
                 except Exception as exc:  # a re-executor error is a failed confirmation
                     reexec = f"FAILED ({type(exc).__name__}: {exc})"
                 if reexec != "confirmed":

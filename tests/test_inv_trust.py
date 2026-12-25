@@ -138,6 +138,7 @@ _REEXEC = {
     "none": None,
     "confirms": lambda _e: True,
     "denies": lambda _e: False,
+    "answers something else": lambda _e: "exit 1",
     "raises": lambda _e: (_ for _ in ()).throw(RuntimeError("boom")),
 }
 
@@ -205,7 +206,7 @@ def test_verifier_entry_decision_table(
         calls.append("reexec")
         fn = _REEXEC[reexec]
         assert fn is not None
-        return bool(fn(x))
+        return fn(x)
 
     def spy_loader(u: str) -> bytes:
         calls.append("loader")
