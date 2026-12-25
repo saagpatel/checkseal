@@ -21,7 +21,8 @@ Compared with 0.1.1.
 - Errors such as a missing file or a malformed seal now print one line and exit with 2. Before, they printed a Python traceback and exited with 1. A failed verification still exits with 1. For `verify-keyless` that includes a seal that Sigstore refuses.
 - `verify_keyless_seal` raises `checkseal.VCRError` when Sigstore reports an error, and no longer the `sigstore` package's own error. The original is in `__cause__`. Signing does the same for most errors. An expired sign-in or a refusal by Sigstore's servers can still end in a traceback, and then no seal is written.
 - `--max-age` now needs a log time that is covered by the log's signature. Otherwise the freshness line says so, the verdict is FAIL and the exit code is 1. Without `--max-age` nothing changes. The settings shipped with `sigstore` 4.6.0 use a log that signs the time. `sigstore` 4 can also use a newer kind of log that gives no such time, if Sigstore's production settings offer it, and seals from that log fail `--max-age`. A log time more than 5 minutes ahead of this computer's clock fails too, and the line asks you to check the clock.
-- A `--reexec` command is stopped after 30 seconds, and the check then counts as not confirmed. On macOS and Linux that includes every program the command started. It used to run without a limit.
+- A `--reexec` command is stopped after 30 seconds, and the check then counts as not confirmed. It used to run without a limit. On macOS and Linux the command's whole process group ends with it, also when the command finishes, when you press Ctrl-C and when `checkseal` itself is ended (SIGTERM or SIGHUP). A program that starts a session of its own is not in that group and goes on.
+- On macOS and Linux a `--reexec` command can no longer use the terminal (`/dev/tty`), for example to ask for a password. Give it what it needs beforehand.
 
 **Seals and reports that passed before and may fail now**
 

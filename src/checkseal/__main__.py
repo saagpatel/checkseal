@@ -18,7 +18,9 @@ import shlex
 import signal
 import subprocess
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from .digest import sha256_file
 from .files import atomic_output, check_outputs, write_atomic
@@ -95,13 +97,57 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 
 def _end(process: subprocess.Popen[bytes]) -> None:
-    """Kill the process and, where process groups exist, everything it started."""
+    """Kill the process and, where process groups exist, the rest of its group. Then clear up."""
     if hasattr(os, "killpg"):
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):  # the whole group has already ended
             pass
     process.kill()
+    for pipe in (process.stdout, process.stderr):
+        if pipe is not None:
+            pipe.close()
+    process.wait()
+
+
+@contextmanager
+def _ended_with_us() -> Iterator[Callable[[subprocess.Popen[bytes]], None]]:
+    """Yields a function to register a process. Its group ends with the block, or with checkseal.
+
+    The process has a session of its own, so a signal to checkseal does not reach it. Only
+    signals that would simply end checkseal are caught, and then they still end it.
+    """
+    registered: list[subprocess.Popen[bytes]] = []
+    received: list[int] = []
+
+    def stop(signum: int, _frame: object = None) -> None:
+        received.append(signum)
+        if registered:  # else it arrived while the process was starting; see register
+            _end(registered[0])
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    def register(process: subprocess.Popen[bytes]) -> None:
+        registered.append(process)
+        if received:
+            stop(received[0])
+
+    caught = []
+    if threading.current_thread() is threading.main_thread():  # only there can handlers be set
+        for name in ("SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)  # Windows has no SIGHUP
+            if number is not None and signal.getsignal(number) is signal.SIG_DFL:
+                signal.signal(number, stop)
+                caught.append(number)
+    try:
+        yield register
+    finally:
+        for process in registered:
+            _end(process)
+        for number in caught:
+            signal.signal(number, signal.SIG_DFL)
+        if received and not registered:  # the process never started
+            os.kill(os.getpid(), received[0])
 
 
 def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
@@ -119,19 +165,16 @@ def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
             "CHECKSEAL_CONFIG_REF": entry.check.config_ref or "",
         }
         # A session of its own (ignored on Windows), so the limit also reaches what COMMAND started.
-        process = subprocess.Popen(
-            argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
-        )
-        with process:
+        with _ended_with_us() as register:
+            process = subprocess.Popen(
+                argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+            )
+            register(process)
             try:
                 _, stderr = process.communicate(timeout=REEXEC_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired as exc:
-                _end(process)
                 tail = (exc.stderr or b"")[-1000:].decode("utf-8", errors="replace")
                 raise TimeoutError(f"timed out after {REEXEC_TIMEOUT_SECONDS}s; stderr tail: {tail}") from exc
-            except BaseException:  # Ctrl-C no longer reaches another session by itself
-                _end(process)
-                raise
         if process.returncode != 0:
             tail = stderr[-1000:].decode("utf-8", errors="replace")
             raise RuntimeError(f"exit {process.returncode}; stderr tail: {tail}")
