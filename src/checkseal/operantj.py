@@ -187,8 +187,9 @@ def _parse_receipt(raw: bytes, receipt_path: str | Path) -> list[dict[str, Any]]
     except UnicodeDecodeError as exc:
         raise VCRError(f"{receipt_path} is not valid UTF-8: {exc}") from exc
     records: list[dict[str, Any]] = []
-    for lineno, line in enumerate(text.splitlines(), 1):
-        line = line.strip()
+    # Not splitlines(): it also splits at characters JSON allows inside a string, like U+2028.
+    for lineno, line in enumerate(text.split("\n"), 1):
+        line = line.strip(" \t\r")
         if not line:
             continue
         try:

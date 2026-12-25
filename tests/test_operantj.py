@@ -370,3 +370,13 @@ def test_a_receipt_with_the_same_check_twice_is_refused(tmp_path, second):
     records = [_vcr_record("case-one", "pass"), _vcr_record("case-one", second)]
     with pytest.raises(VCRError, match="operantj/case-one.*more than once"):
         ingest_operant_j_receipt(_write_receipt(tmp_path / "vcr.jsonl", records))
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u2029", "\x85"])
+def test_only_a_newline_ends_a_record(tmp_path, char):
+    """JSON allows these characters unescaped inside a string."""
+    rec = _vcr_record("case-one", "pass")
+    rec["note"] = f"before{char}after"
+    path = tmp_path / "vcr.jsonl"
+    path.write_bytes(json.dumps(rec, ensure_ascii=False).encode() + b"\r\n")
+    assert read_receipt(path) == [rec]
