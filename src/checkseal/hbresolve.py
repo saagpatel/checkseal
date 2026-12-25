@@ -119,7 +119,7 @@ def resolve_enforced_proof(
     if loader is None:
         return ProofResolution(False, "proof resolution requires an explicit root or supplied resolver")
     try:
-        raw = loader(proof.uri)
+        raw = bytes(memoryview(loader(proof.uri)))  # any bytes-like object, but no text
         digest = sha256_hex(raw)
     except Exception as exc:
         return ProofResolution(False, f"proof unresolvable ({type(exc).__name__}): {exc}")
