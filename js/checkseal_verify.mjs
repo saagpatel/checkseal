@@ -443,7 +443,7 @@ export function resultText(result) {
 export function subsetVerdict(r) {
   if (!r.authenticSubset) return "FAIL";
   if (!somePassed(r.entries)) return "authentic, but NO CHECK PASSED";
-  return r.checksPassed ? "PASS" : "PASS (authenticity only; not every check passed)";
+  return r.checksPassed ? "PASS" : "authentic, but NOT EVERY CHECK PASSED";
 }
 
 export function renderReport(r) {

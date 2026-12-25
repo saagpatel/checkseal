@@ -175,13 +175,13 @@ test("the report names the rules it does not apply", async () => {
 // What the last line says for each recorded list of results. The seal is genuine every time.
 const RECORDED = [
   ["pass,skip", "PASS", true],
-  ["pass,fail", "PASS (authenticity only; not every check passed)", false],
+  ["pass,fail", "authentic, but NOT EVERY CHECK PASSED", false],
   ["fail", "authentic, but NO CHECK PASSED", false],
   ["fail,skip", "authentic, but NO CHECK PASSED", false],
   ["skip,n/a", "authentic, but NO CHECK PASSED", false],
 ];
 
-test("a genuine seal in which no check passed does not read as a pass", async () => {
+test("a genuine seal reads as a pass only when its checks passed", async () => {
   const f = fixture();
   for (const [results, words, passed] of RECORDED) {
     const r = await verifySeal({
