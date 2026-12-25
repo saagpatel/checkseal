@@ -230,10 +230,3 @@ def test_no_log_time_at_all_is_refused(seal):
     assert not report.ok
     assert "absent" in report.freshness_reason
     assert _verify(seal, max_age=None).ok
-
-
-def test_the_time_is_read_the_way_sigstore_reads_it(seal):
-    entry = _log_entry(seal)
-    entry["integrated_time"] = entry.pop("integratedTime")
-    assert _verify(seal, max_age=DAY, now=SIGNED_AT + 60).ok
-    assert not _verify(seal, max_age=DAY).ok

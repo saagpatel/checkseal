@@ -361,9 +361,7 @@ def verify_keyless_seal(
 def _freshness(bundle_json: str, *, max_age_seconds: int | None, now: float | None) -> tuple[bool, str]:
     """Return (ok, reason). A requested bound that cannot be evaluated fails closed.
 
-    Call it only after sigstore accepted the bundle. The inclusion proof and the separate
-    timestamp do not cover integratedTime. Only the log's inclusion promise signs it, and
-    sigstore checks that promise only when there is one, so without it the time is not used.
+    Call it only after sigstore accepted the bundle. Uses only a log time that the log signed.
     """
     if max_age_seconds is None:
         return True, "Rekor inclusion verified; no freshness bound requested"
