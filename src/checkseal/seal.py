@@ -18,7 +18,7 @@ from .model import Predicate, Subject, VCRError
 from .profile import validate_n1_profile
 from .sign.base import Signer, SigningTier
 from .statement import build_statement, parse_statement, statement_bytes
-from .store import SealStore, claimed_subject
+from .store import CheckResult, SealStore, results_in
 
 
 def assemble(store: SealStore, subject: Subject) -> Predicate:
@@ -28,22 +28,23 @@ def assemble(store: SealStore, subject: Subject) -> Predicate:
     skill bundle sealed as a plain artifact would escape the agent-tooling profile. The
     name is only a label and may differ.
     """
-    entries = store.read_for_subject(subject.digest)
-    if not entries:
+    # One read for everything: between two, the store could change and skip the check below.
+    find = getattr(store, "results_for_subject", None)
+    results: list[CheckResult] = find(subject.digest) if find else results_in(store.read(), subject.digest)
+    if not results:
         raise VCRError(f"no stored check-results for subject digest {subject.digest[:12]}...")
-    rows = [row for row in store.read() if claimed_subject(row.payload) == subject.digest]
-    stored = sorted({_kind_and_type(row.result().subject) for row in rows})
+    stored = sorted({_kind_and_type(result.subject) for result in results})
     if len(stored) > 1:
         raise VCRError(
             f"the store holds checks for this file under more than one kind or media type "
             f"({'; '.join(stored)}), and one seal carries one; put the checks to seal in a new store, "
             "all with the same kind and media type"
         )
-    if stored and stored != [_kind_and_type(subject)]:
+    if stored != [_kind_and_type(subject)]:
         raise VCRError(
             f"the checks were stored for {stored[0]}, but the seal is asked for {_kind_and_type(subject)}"
         )
-    return Predicate(subject=subject, checks=entries)
+    return Predicate(subject=subject, checks=[result.entry for result in results])
 
 
 def _kind_and_type(subject: Subject) -> str:

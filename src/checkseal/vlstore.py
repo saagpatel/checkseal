@@ -92,13 +92,17 @@ class VerificationLedgerSealStore(SealStore):
         return out
 
     def read_for_subject(self, subject_digest: str) -> list[CheckEntry]:
-        """The entries to seal for one subject (many checks / one subject).
+        """The entries to seal for one subject (many checks / one subject)."""
+        return [result.entry for result in self.results_for_subject(subject_digest)]
+
+    def results_for_subject(self, subject_digest: str) -> list[CheckResult]:
+        """The same with the stored subjects, from one read of the ledger.
 
         The ledger's trust limits what a payload claims about itself (``effective_entry``).
         A record that is or could be a malformed check result about this subject raises:
         leaving it out could hide a failed check. See ``_may_be_about``.
         """
-        out: list[CheckEntry] = []
+        out: list[CheckResult] = []
         for record in self._rows():
             if not _may_be_about(record.payload, subject_digest):
                 continue
@@ -106,7 +110,8 @@ class VerificationLedgerSealStore(SealStore):
                 result = CheckResult.from_jsonable(loads_unique_json(record.payload))
             except (ValueError, VCRError) as exc:
                 raise VCRError(f"ledger record {record.id} is a malformed check result: {exc}") from exc
-            out.append(effective_entry(result.entry, Authority(record.source_trust.value)))
+            entry = effective_entry(result.entry, Authority(record.source_trust.value))
+            out.append(CheckResult(result.subject, entry))
         return out
 
 
