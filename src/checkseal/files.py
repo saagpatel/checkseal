@@ -286,7 +286,12 @@ def _write_and_sync(fd: int, data: bytes) -> None:
 
 def remove_made(path: str, made: os.stat_result) -> None:
     """Remove a file of this run, but never another one that is at its path now."""
-    if os.name == "nt" or _is_ours(path, made):  # on Windows the numbers may differ, see _is_at
+    try:
+        place_of(path)
+        ours = os.name == "nt" or _is_ours(path, made)  # on Windows the numbers may differ, see _is_at
+    except OSError:
+        ours = False
+    if ours:
         return os.unlink(path)
     _say(f"checkseal: {path} was not removed; the file just made may be in the folder that was there before")
 
