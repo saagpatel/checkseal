@@ -20,55 +20,80 @@ on:
 
 permissions:
   contents: read
-  id-token: write # REQUIRED: mint an OIDC token for Fulcio keyless signing
 
 env:
   SUBJECT: examples/artifacts/harnessbench-semantic-clean-room.config-manifest.json
   REPORT: examples/artifacts/harnessbench-semantic-clean-room.v1.json
-  NAME: harnessbench-semantic-clean-room
 
 jobs:
   seal:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
           python-version: "3.12"
-      - name: Install checkseal with the keyless extra
-        run: pip install ".[keyless]"
+          enable-cache: false
+      - name: Install checkseal and its signing packages as locked in uv.lock
+        run: bash .github/install_locked.sh
 
+      # --runner fleet: the benchmark ran before, outside CI. This job only signs its report.
       - name: Build the T0 store (enforced check), store-only
         run: |
           python examples/seal_harness_config.py \
             --subject "$SUBJECT" \
             --report "$REPORT" \
             --report-uri "$REPORT" \
+            --as-of 2026-08-16 \
+            --runner fleet \
             --store hc.jsonl
 
       - name: Mint the public T2 keyless seal
         run: |
-          python -m checkseal seal-keyless \
+          name="$(python -I .github/stored_name.py hc.jsonl "$SUBJECT" "")"
+          python -I -m checkseal seal-keyless \
             --store hc.jsonl \
             --subject "$SUBJECT" \
-            --name "$NAME" \
+            "--name=$name" \
             --kind harness_config \
-            --out harness-config.sigstore.json
+            --out harness-config.unverified.sigstore.json
 
       - name: Self-verify the bundle (full Verifier Contract)
+        id: verify
         env:
           # The Fulcio SAN for a GitHub Actions workflow is the workflow ref.
           EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-harness-config.yml@${{ github.ref }}
           EXPECTED_ISSUER: https://token.actions.githubusercontent.com
         run: |
-          python -m checkseal verify-keyless harness-config.sigstore.json \
+          python -I -m checkseal verify-keyless harness-config.unverified.sigstore.json \
             --subject "$SUBJECT" \
             --identity "$EXPECTED_IDENTITY" \
             --issuer "$EXPECTED_ISSUER" \
             --proof-root .
+          mv -- harness-config.unverified.sigstore.json harness-config.sigstore.json  # the plain name means: checked
 
       - name: Upload the T2 seal
-        uses: actions/upload-artifact@v4
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          if-no-files-found: error
           name: harness-config-t2-seal
           path: harness-config.sigstore.json
+
+      # Signing has already left its public log entry, so the file must not get lost. If the check did
+      # not pass or could not run (Sigstore out of reach), keep it, but only as unverified. If only the
+      # upload above failed, try once more; a new name, because the first may be taken. The job still fails.
+      - name: Keep a signed seal that was not uploaded
+        if: ${{ always() && steps.upload.outcome != 'success' && hashFiles('harness-config.unverified.sigstore.json', 'harness-config.sigstore.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.verify.outcome == 'success' && 'harness-config-t2-seal-second-upload' || 'harness-config-t2-seal-unverified' }}
+          path: |
+            harness-config.unverified.sigstore.json
+            harness-config.sigstore.json

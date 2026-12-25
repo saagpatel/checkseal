@@ -7,7 +7,7 @@ strong its evidence is, so it cannot over-claim in either dimension.
 
 from __future__ import annotations
 
-from .model import CheckEntry, Enforced, Grade, VCRError
+from .model import CheckEntry, Enforced, EvidenceKind, Grade, VCRError
 
 _BINDING_RANK: dict[Enforced, int] = {
     Enforced.ENFORCED: 2,
@@ -48,15 +48,28 @@ def check_invariant_e1(entry: CheckEntry) -> None:
     ``config_ref``. Grade C (human-only) can never back an ``enforced`` verdict.
     Raises VCRError on violation.
     """
-    if entry.verdict.enforced is not Enforced.ENFORCED:
+    # Equality, not identity: a producer may have filled in plain strings.
+    if entry.verdict.enforced != Enforced.ENFORCED:
         return
     grade = entry.evidence.grade
-    if grade is Grade.A:
+    if grade == Grade.A:
         return
-    if grade is Grade.B and entry.check.config_ref is not None:
+    if grade == Grade.B and entry.check.config_ref is not None:
         return
     raise VCRError(
         f"E1 violated for check {entry.check.id!r}: enforced requires grade A, "
         "or grade B with a rerunnable config_ref; got "
-        f"grade {grade.value}" + ("" if entry.check.config_ref else " with no config_ref")
+        f"grade {grade!s}" + ("" if entry.check.config_ref else " with no config_ref")
     )
+
+
+def check_reviewer_grade(entry: CheckEntry) -> None:
+    """A ``reviewer-id`` is a person's word, so it is grade C evidence and nothing better.
+
+    Labelled A or B it would escape every rule for grade C. Raises VCRError on violation.
+    """
+    if entry.evidence.kind == EvidenceKind.REVIEWER_ID and entry.evidence.grade != Grade.C:
+        raise VCRError(
+            f"check {entry.check.id!r} has evidence of kind 'reviewer-id' with grade "
+            f"{entry.evidence.grade!s}; human attestation is always grade C"
+        )

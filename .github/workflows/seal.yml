@@ -15,27 +15,42 @@ on:
         description: "Path to the artifact to seal"
         required: true
       name:
-        description: "Subject name recorded in the seal"
-        required: true
+        description: "Optional check: the name stored with the results. Another name stops the run"
+        default: ""
       kind:
-        description: "Subject kind"
+        description: "Subject kind: artifact, harness_config, skill_bundle or mcp_server"
         default: artifact
+      media_type:
+        description: "Subject media type. Required for skill_bundle and mcp_server"
+        default: ""
+      proof_root:
+        description: "For enforced checks: the folder that the proof paths in the store are relative to. Use . for paths from the repository root"
+        default: ""
 
 permissions:
   contents: read
-  id-token: write # REQUIRED: lets the job mint an OIDC token for Fulcio
 
 jobs:
   seal:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
           python-version: "3.12"
-      - name: Install checkseal with the keyless extra
-        run: pip install ".[keyless]"
-      - name: Produce the T2 keyless seal
+          enable-cache: false
+      - name: Install checkseal and its signing packages as locked in uv.lock
+        run: bash .github/install_locked.sh
+      # Signing leaves a public, permanent log entry, so whatever can be checked is checked first:
+      # the same seal, signed with a throwaway key, must pass the check that the public one gets
+      # below. The key stays outside the workspace and is deleted when this step ends.
+      - name: Try the seal with a throwaway key
         env:
           # Pass dispatch inputs through the environment (never interpolate
           # untrusted values directly into the shell command).
@@ -43,15 +58,101 @@ jobs:
           CS_SUBJECT: ${{ inputs.subject }}
           CS_NAME: ${{ inputs.name }}
           CS_KIND: ${{ inputs.kind }}
+          CS_MEDIA_TYPE: ${{ inputs.media_type }}
+          CS_PROOF_ROOT: ${{ inputs.proof_root }}
         run: |
-          python -m checkseal seal-keyless \
+          proof=()
+          if [ -n "$CS_PROOF_ROOT" ]; then
+            root="$(cd -- "$CS_PROOF_ROOT" && pwd -P)"
+            case "$root/" in
+              "$(pwd -P)"/*) ;;
+              *) echo "::error::proof_root is outside the repository"; exit 1 ;;
+            esac
+            proof=(--proof-root "$root")
+          fi
+          media=()
+          if [ -n "$CS_MEDIA_TYPE" ]; then
+            media=("--media-type=$CS_MEDIA_TYPE")
+          fi
+          name="$(python -I .github/stored_name.py "$CS_STORE" "$CS_SUBJECT" "$CS_NAME")"
+          trial="$(mktemp -d "${RUNNER_TEMP:?}/checkseal-trial.XXXXXX")"
+          trap 'rm -rf -- "$trial"' EXIT
+          python -I -m checkseal keygen --out "$trial/key.pem" --pub "$trial/pub.pem"
+          python -I -m checkseal seal \
             --store "$CS_STORE" \
             --subject "$CS_SUBJECT" \
-            --name "$CS_NAME" \
+            "--name=$name" \
             --kind "$CS_KIND" \
-            --out seal.sigstore.json
+            "${media[@]}" \
+            --key "$trial/key.pem" \
+            --out "$trial/seal.intoto.jsonl"
+          python -I -m checkseal verify "$trial/seal.intoto.jsonl" \
+            --subject "$CS_SUBJECT" \
+            --pubkey "$trial/pub.pem" \
+            --authentic-only \
+            "${proof[@]}"
+      - name: Produce the T2 keyless seal
+        env:
+          CS_STORE: ${{ inputs.store }}
+          CS_SUBJECT: ${{ inputs.subject }}
+          CS_NAME: ${{ inputs.name }}
+          CS_KIND: ${{ inputs.kind }}
+          CS_MEDIA_TYPE: ${{ inputs.media_type }}
+        run: |
+          media=()
+          if [ -n "$CS_MEDIA_TYPE" ]; then
+            media=("--media-type=$CS_MEDIA_TYPE")
+          fi
+          name="$(python -I .github/stored_name.py "$CS_STORE" "$CS_SUBJECT" "$CS_NAME")"
+          python -I -m checkseal seal-keyless \
+            --store "$CS_STORE" \
+            --subject "$CS_SUBJECT" \
+            "--name=$name" \
+            --kind "$CS_KIND" \
+            "${media[@]}" \
+            --out seal.unverified.sigstore.json
+      # --authentic-only: a genuine seal that records a failed check must still be delivered.
+      # Signature, identity, subject digest and every enforced proof are checked all the same.
+      # A proof is looked up only in the folder named by whoever starts the run, never in one
+      # that the seal names. An enforced grade A check needs a re-run and cannot pass here.
+      - name: Verify the produced T2 seal
+        id: verify
+        env:
+          CS_SUBJECT: ${{ inputs.subject }}
+          CS_PROOF_ROOT: ${{ inputs.proof_root }}
+          CS_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/seal.yml@${{ github.ref }}
+        run: |
+          proof=()
+          if [ -n "$CS_PROOF_ROOT" ]; then
+            root="$(cd -- "$CS_PROOF_ROOT" && pwd -P)"
+            case "$root/" in
+              "$(pwd -P)"/*) ;;
+              *) echo "::error::proof_root is outside the repository"; exit 1 ;;
+            esac
+            proof=(--proof-root "$root")
+          fi
+          python -I -m checkseal verify-keyless seal.unverified.sigstore.json \
+            --subject "$CS_SUBJECT" \
+            --identity "$CS_IDENTITY" \
+            --issuer "https://token.actions.githubusercontent.com" \
+            --authentic-only \
+            "${proof[@]}"
+          mv -- seal.unverified.sigstore.json seal.sigstore.json  # the plain name means: checked
       - name: Upload the seal
-        uses: actions/upload-artifact@v4
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          if-no-files-found: error
           name: checkseal-t2-seal
           path: seal.sigstore.json
+      # Signing has already left its public log entry, so the file must not get lost. If the check did
+      # not pass or could not run (Sigstore out of reach), keep it, but only as unverified. If only the
+      # upload above failed, try once more; a new name, because the first may be taken. The job still fails.
+      - name: Keep a signed seal that was not uploaded
+        if: ${{ always() && steps.upload.outcome != 'success' && hashFiles('seal.unverified.sigstore.json', 'seal.sigstore.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.verify.outcome == 'success' && 'checkseal-t2-seal-second-upload' || 'checkseal-t2-seal-unverified' }}
+          path: |
+            seal.unverified.sigstore.json
+            seal.sigstore.json

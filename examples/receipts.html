@@ -46,7 +46,7 @@
     </main>
 
     <script type="module">
-      import { verifySeal } from "../js/checkseal_verify.mjs";
+      import { floorText, oneLine, parseSealFile, resultText, subsetVerdict, verifySeal } from "../js/checkseal_verify.mjs";
 
       const SEAL_URL = "./artifacts/field-manual.intoto.jsonl";
       const KEY_URL = "./artifacts/field-manual.verify-key.pem";
@@ -58,47 +58,72 @@
         return der.slice(der.length - 32); // raw key is the trailing 32 bytes of the SPKI
       }
 
-      let envelope, keyRaw;
-      let artifactBytes = null;
+      async function get(url) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`could not load ${url} (${response.status})`);
+        return response;
+      }
 
       async function load() {
-        const sealText = await (await fetch(SEAL_URL)).text();
-        envelope = JSON.parse(sealText.trim().split("\n")[0]);
-        keyRaw = pemToRaw(await (await fetch(KEY_URL)).text());
-        await run();
+        const envelope = parseSealFile(await (await get(SEAL_URL)).arrayBuffer());
+        return { envelope, publicKeyRaw: pemToRaw(await (await get(KEY_URL)).text()) };
       }
 
       function floorClass(f) { return f === 2 ? "f2" : f === 1 ? "f1" : "f0"; }
 
-      async function run() {
-        const r = await verifySeal({ envelope, artifactBytes, publicKeyRaw: keyRaw });
-        const rows = r.entries
-          .map(
-            (e) => `<div class="check"><strong>${e.checkId}</strong>
-              <span class="floor ${floorClass(e.trustFloor)}">trust_floor: ${e.trustFloorLabel}</span>
-              <div class="note">result: ${e.result} · binding: ${e.enforced}</div></div>`
-          )
-          .join("");
-        const subj = r.subjectDigestOk
-          ? `<span class="ok">subject digest verified</span>`
-          : `<span class="dim">subject digest: ${r.subjectReason}</span>`;
-        document.getElementById("card").innerHTML = `
-          <div class="note">signature: ${r.signatureOk ? '<span class="ok">valid</span>' : '<span class="no">invalid</span>'}
-            · coupling: ${r.subjectCoupled ? "ok" : "MISMATCH"} · ${subj}</div>
-          ${rows}
-          <p class="verdict">browser-checkable subset:
-            <span class="${r.authenticSubset ? "ok" : "no"}">${r.authenticSubset ? "PASS" : "INCOMPLETE"}</span></p>`;
-        document.getElementById("notchecked").innerHTML =
-          "Not checked in the browser (run the CheckSeal CLI for the full contract): " +
-          r.notChecked.join("; ") + ".";
+      function text(tag, value, className) {
+        const node = document.createElement(tag);
+        node.textContent = String(value);
+        if (className) node.className = className;
+        return node;
       }
 
-      document.getElementById("artifact").addEventListener("change", async (ev) => {
-        const f = ev.target.files[0];
-        if (f) { artifactBytes = new Uint8Array(await f.arrayBuffer()); await run(); }
-      });
+      function show(card, r) {
+        card.replaceChildren();
+        const summary = text("div", "", "note");
+        summary.append("signature: ");
+        summary.append(text("span", r.signatureOk ? "valid" : "invalid", r.signatureOk ? "ok" : "no"));
+        summary.append(` · coupling: ${r.subjectCoupled ? "ok" : "MISMATCH"} · subject digest: ${r.subjectDigestOk ? "verified" : r.subjectReason}`);
+        summary.append(` · subject kind: ${r.subjectKind ?? "not read"}`);
+        card.append(summary);
+        for (const e of r.entries) {
+          const row = text("div", "", "check");
+          row.append(text("strong", e.checkId));
+          row.append(document.createTextNode(" "));
+          row.append(text("span", `trust_floor: ${floorText(e)}`, `floor ${floorClass(e.trustFloor)}`));
+          row.append(text("div", `result: ${resultText(e.result)} · binding: ${e.enforced}`, "note"));
+          if (e.problem !== null) row.append(text("div", `not trusted: ${e.problem}`, "no"));
+          card.append(row);
+        }
+        const verdict = text("p", "", "verdict");
+        verdict.append("browser-checkable subset: ");
+        const good = subsetVerdict(r) === "PASS";
+        verdict.append(text("span", r.authenticSubset ? subsetVerdict(r) : "INCOMPLETE", good ? "ok" : "no"));
+        card.append(verdict);
+        document.getElementById("notchecked").textContent =
+          "Not checked in the browser (run the CheckSeal CLI for the full contract): " + r.notChecked.join("; ") + ".";
+      }
 
-      load().catch((e) => (document.getElementById("card").textContent = "Failed to load seal: " + e.message));
+      const loading = load();
+      let newest = 0;
+
+      // Check one file, or with none only the seal. What was shown before goes first, so no
+      // verdict stands beside a file that it is not about, and only the newest run may draw.
+      async function check(file) {
+        const number = ++newest;
+        const card = document.getElementById("card");
+        card.replaceChildren(document.createTextNode("Checking…"));
+        try {
+          const [seal, content] = await Promise.all([loading, file ? file.arrayBuffer() : null]);
+          const r = await verifySeal({ ...seal, artifactBytes: content && new Uint8Array(content) });
+          if (number === newest) show(card, r);
+        } catch (e) {
+          if (number === newest) card.replaceChildren(text("p", `not verified: ${oneLine(e.message)}`, "no"));
+        }
+      }
+
+      document.getElementById("artifact").addEventListener("change", (ev) => check(ev.target.files[0]));
+      await check();
     </script>
   </body>
 </html>

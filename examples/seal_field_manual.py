@@ -12,6 +12,10 @@ over-stated. Paths are arguments, so no local paths are baked into the repo.
         --rights <field-manual-publication-rights.json> \
         --key <t1-key.pem> --store /tmp/fm.jsonl --out field-manual.intoto.jsonl
 
+The script says "pass", so it takes only the record that it was written for, named by its
+digest in REVIEWED_RIGHTS_SHA256. Any other record, such as a later one that denies or
+revokes publication, stops it. Read a new record yourself before you change that digest.
+
 The rights record supplies the provenance-ledger digest (its upstream_evidence
 .ledger_sha256), so the provenance check's evidence is the operator's own ledger.
 """
@@ -21,7 +25,10 @@ from __future__ import annotations
 import argparse
 import json
 
+from new_store import create_store
+
 from checkseal.digest import sha256_file, sha256_hex
+from checkseal.files import check_outputs, write_atomic
 from checkseal.model import (
     Authority,
     Check,
@@ -30,17 +37,19 @@ from checkseal.model import (
     Enforced,
     Evidence,
     EvidenceKind,
-    Predicate,
     Provenance,
     Result,
     Runner,
     Runtime,
     Subject,
     SubjectKind,
+    one_line,
 )
 from checkseal.seal import sign_local
 from checkseal.sign.local import load_private_signer
-from checkseal.store import CheckResult, JsonlSealStore
+
+# The record behind examples/artifacts/field-manual.intoto.jsonl.
+REVIEWED_RIGHTS_SHA256 = "15831be752812348006b304bb986278756107ad7400299d7d1c35aa13526b454"
 
 
 def build(subject_path: str, name: str, rights_path: str, as_of: str) -> Subject:
@@ -56,8 +65,23 @@ def main() -> None:
     ap.add_argument("--store", required=True)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
+    check_outputs(
+        {"--store": args.store, "--out": args.out},
+        {"--subject": args.subject, "--rights": args.rights, "--key": args.key},
+    )
 
-    rights = json.load(open(args.rights, encoding="utf-8"))
+    signer = load_private_signer(args.key)  # before anything is stored
+
+    # Read once, so the evidence digest belongs to the record that was checked.
+    with open(args.rights, "rb") as fh:
+        rights_raw = fh.read()
+    rights_digest = sha256_hex(rights_raw)
+    if rights_digest != REVIEWED_RIGHTS_SHA256:
+        raise SystemExit(
+            f"this is not the rights record that was reviewed ({REVIEWED_RIGHTS_SHA256[:12]}...) but "
+            f"{rights_digest[:12]}... - refusing to seal a pass that nobody checked"
+        )
+    rights = json.loads(rights_raw)
     as_of = str(rights.get("as_of", "2026-08-05"))
     ledger_sha = rights["upstream_evidence"]["ledger_sha256"]
     # Sanity: the rights record must actually be about this artifact.
@@ -72,8 +96,8 @@ def main() -> None:
 
     rights_gate = CheckEntry(
         check=Check(id="review/rights-gate", kind=CheckKind.HUMAN, version="v2"),
-        verdict=Verdict_pass(),  # publication AUTHORIZED, MIT, operator consent recorded
-        evidence=Evidence(kind=EvidenceKind.LOG_DIGEST, grade=Grade_B(), digest=sha256_file(args.rights)),
+        verdict=Verdict_pass(),  # what the reviewed record says; any other one stopped above
+        evidence=Evidence(kind=EvidenceKind.LOG_DIGEST, grade=Grade_B(), digest=rights_digest),
         runtime=Runtime(ran_at=as_of + "T00:00:00Z", runner=Runner.HUMAN),
         provenance=Provenance(authority=Authority.OPERATOR),
     )
@@ -85,21 +109,15 @@ def main() -> None:
         provenance=Provenance(authority=Authority.OPERATOR),
     )
 
-    store = JsonlSealStore(args.store)
-    store.append(CheckResult(subject, rights_gate))
-    store.append(CheckResult(subject, provenance))
+    store = create_store(args.store, subject, [rights_gate, provenance])
 
     from checkseal.seal import assemble
 
     predicate = assemble(store, subject)
-    signer = load_private_signer(args.key)
     seal = sign_local(predicate, signer, public=False)
-    with open(args.out, "w", encoding="utf-8") as fh:
-        fh.write(seal.to_intoto_jsonl() + "\n")
-    print(f"sealed {len(predicate.checks)} real checks for {name_of(subject)} -> {args.out}")
-    print(
-        f"subject sha256 {subject_digest[:16]}...  rights digest {sha256_hex(open(args.rights, 'rb').read())[:16]}..."
-    )
+    write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
+    print(f"sealed {len(predicate.checks)} real checks for {one_line(name_of(subject))} -> {args.out}")
+    print(f"subject sha256 {subject_digest[:16]}...  rights digest {rights_digest[:16]}...")
 
 
 def name_of(s: Subject) -> str:

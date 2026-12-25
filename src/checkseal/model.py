@@ -12,9 +12,13 @@ spelled out rather than inferred.
 
 from __future__ import annotations
 
+import re
+import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal, cast
 
 # FLAG: confirm the exact predicateType URI against home base's frozen VCR.
 PREDICATE_TYPE = "https://saagarpatel.dev/vcr/v0.2"
@@ -27,9 +31,13 @@ _SHA256_LEN = 64
 class SubjectKind(StrEnum):
     ARTIFACT = "artifact"
     HARNESS_CONFIG = "harness_config"
-    # FLAG: home base's VCR may enumerate more subject kinds (the briefing text
-    # was lossy here). Unknown kinds parse as a warning, not a hard error, so a
-    # home-base addition does not break the verifier. See parse_subject_kind.
+    # Signed off by home base 2026-08-24 (additive delta) for the agent-tooling
+    # profile; mirrors vcr-core's schema enum.
+    SKILL_BUNDLE = "skill_bundle"
+    MCP_SERVER = "mcp_server"
+    # FLAG: home base's VCR may enumerate more subject kinds. An unknown kind
+    # parses, and the verifiers mark it in their report, so a home-base addition
+    # does not break them. See parse_subject_kind.
 
 
 class CheckKind(StrEnum):
@@ -45,6 +53,28 @@ class Result(StrEnum):
     ERROR = "error"
     SKIP = "skip"
     NA = "n/a"
+
+    @property
+    def is_ok(self) -> bool:
+        """Not a failure. A check that never ran is ok in this sense; see ``checks_pass``."""
+        return self not in (Result.FAIL, Result.ERROR, Result.OVER_BLOCKED)
+
+    @property
+    def did_run(self) -> bool:
+        return self not in (Result.SKIP, Result.NA)
+
+
+def checks_pass(results: Iterable[Result]) -> bool:
+    """True when at least one check passed and none failed.
+
+    A seal that holds nothing but ``skip`` and ``n/a`` shows no result, so it is no pass.
+    """
+    seen = set(results)
+    return Result.PASS in seen and all(result.is_ok for result in seen)
+
+
+ResultState = Literal["pass", "fail", "over_blocked", "error", "skip", "n/a"]
+EnforcementState = Literal["enforced", "advisory", "observed"]
 
 
 class Enforced(StrEnum):
@@ -85,6 +115,10 @@ class VCRError(ValueError):
     """Raised when untrusted VCR content fails structural validation."""
 
 
+class NotSigned(VCRError):
+    """Refused before anything was signed, so nothing has become public."""
+
+
 def _require(cond: bool, msg: str) -> None:
     if not cond:
         raise VCRError(msg)
@@ -92,16 +126,65 @@ def _require(cond: bool, msg: str) -> None:
 
 def _sha256(v: Any, ctx: str) -> str:
     _require(isinstance(v, str), f"{ctx}: sha256 must be a string")
+    assert isinstance(v, str)
     v = v.strip().lower()
     _require(
         len(v) == _SHA256_LEN and all(c in "0123456789abcdef" for c in v),
         f"{ctx}: not a lowercase 64-hex sha256",
     )
-    return v
+    return cast(str, v)
+
+
+_SHA256_CHARS = frozenset("0123456789abcdef")
+
+
+def _sha256_exact(v: Any, ctx: str) -> str:
+    """Schema form of a digest: exactly 64 lowercase hex chars, no normalization."""
+    _require(
+        isinstance(v, str) and len(v) == _SHA256_LEN and all(c in _SHA256_CHARS for c in v),
+        f"{ctx}: not a lowercase 64-hex sha256",
+    )
+    return cast(str, v)
+
+
+def _members(
+    d: Any, ctx: str, *, required: tuple[str, ...], optional: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """Enforce the schema's ``required`` list and ``additionalProperties: false``."""
+    _require(isinstance(d, dict), f"{ctx}: must be an object")
+    assert isinstance(d, dict)
+    missing = [k for k in required if k not in d]
+    _require(not missing, f"{ctx}: missing required member(s) {missing}")
+    extra = sorted(set(d) - set(required) - set(optional))
+    _require(not extra, f"{ctx}: unknown member(s) {extra}")
+    return d
+
+
+def _digest_set(d: Any, ctx: str) -> str:
+    """``$defs/sha256``: an object with exactly one member, ``sha256``."""
+    return _sha256_exact(_members(d, ctx, required=("sha256",))["sha256"], ctx)
+
+
+def plain_text(word: object) -> str:
+    """The text of an enum member, also of the caller's own enum, or of a text that stands for one."""
+    text = getattr(word, "value", word)
+    _require(isinstance(text, str), f"expected text or an enum of texts, not {type(text).__name__}")
+    return str.__str__(text)
+
+
+def one_line(text: object) -> str:
+    """Text from a file, made safe to print: it can neither start a line nor change how one looks.
+
+    Escapes control characters, line and paragraph separators, direction marks and other
+    invisible formatting, exactly as ``oneLine`` in the browser verifier does.
+    """
+    unsafe = ("Cc", "Cf", "Cs", "Zl", "Zp")
+    return "".join(f"\\u{{{ord(c):x}}}" if unicodedata.category(c) in unsafe else c for c in str(text))
 
 
 def _str(v: Any, ctx: str, *, max_len: int | None = None) -> str:
     _require(isinstance(v, str), f"{ctx}: must be a string")
+    assert isinstance(v, str)
     if max_len is not None:
         _require(len(v) <= max_len, f"{ctx}: exceeds {max_len} chars")
     return v
@@ -114,11 +197,11 @@ def parse_subject_kind(v: Any) -> str:
     home base. An unknown-but-well-formed kind is not a reason to refuse a seal;
     it is a reason to render conservatively. Non-strings are rejected.
     """
-    v = _str(v, "subject.kind")
+    kind = _str(v, "subject.kind")
     try:
-        return SubjectKind(v).value
+        return SubjectKind(kind).value
     except ValueError:
-        return v
+        return kind
 
 
 @dataclass(frozen=True)
@@ -130,26 +213,26 @@ class Subject:
 
     def to_jsonable(self) -> dict[str, Any]:
         d: dict[str, Any] = {
-            "kind": self.kind,
+            "kind": plain_text(self.kind),
             "digest": {"sha256": self.digest},
             "name": self.name,
         }
         if self.media_type is not None:
-            d["mediaType"] = self.media_type  # FLAG: camelCase per VCR v0.2.
+            d["mediaType"] = plain_text(self.media_type)  # FLAG: camelCase per VCR v0.2.
         return d
 
     @staticmethod
     def from_jsonable(d: Any) -> Subject:
         _require(isinstance(d, dict), "subject: must be an object")
-        digest = d.get("digest")
-        _require(isinstance(digest, dict), "subject.digest: must be an object")
-        mt = d.get("mediaType")
-        if mt is not None:
-            mt = _str(mt, "subject.mediaType")
+        missing = [k for k in ("kind", "digest", "name") if k not in d]
+        _require(not missing, f"subject: missing required member(s) {missing}")
+        # The schema's subject object sets no additionalProperties, so unknown
+        # members are allowed here (and only here).
+        mt = _str(d["mediaType"], "subject.mediaType") if "mediaType" in d else None
         return Subject(
-            kind=parse_subject_kind(d.get("kind")),
-            digest=_sha256(digest.get("sha256"), "subject.digest"),
-            name=_str(d.get("name"), "subject.name", max_len=256),
+            kind=parse_subject_kind(d["kind"]),
+            digest=_digest_set(d["digest"], "subject.digest"),
+            name=_str(d["name"], "subject.name", max_len=256),
             media_type=mt,
         )
 
@@ -162,32 +245,26 @@ class Check:
     config_ref: str | None = None  # sha256 hex of the gating config
 
     def to_jsonable(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"id": self.id, "kind": self.kind.value, "version": self.version}
+        d: dict[str, Any] = {"id": self.id, "kind": plain_text(self.kind), "version": self.version}
         if self.config_ref is not None:
             d["config_ref"] = {"sha256": self.config_ref}
         return d
 
     @staticmethod
     def from_jsonable(d: Any) -> Check:
-        _require(isinstance(d, dict), "check: must be an object")
-        cid = _str(d.get("id"), "check.id")
+        d = _members(d, "check", required=("id", "kind", "version"), optional=("config_ref",))
+        cid = _str(d["id"], "check.id")
         _require(_valid_check_id(cid), f"check.id: {cid!r} violates ^[a-z0-9]+(/[a-z0-9-]+)*$")
-        cfg = d.get("config_ref")
-        config_ref = None
-        if cfg is not None:
-            _require(isinstance(cfg, dict), "check.config_ref: must be an object")
-            config_ref = _sha256(cfg.get("sha256"), "check.config_ref")
+        config_ref = _digest_set(d["config_ref"], "check.config_ref") if "config_ref" in d else None
         return Check(
             id=cid,
-            kind=CheckKind(_str(d.get("kind"), "check.kind")),
-            version=_str(d.get("version"), "check.version"),
+            kind=CheckKind(_str(d["kind"], "check.kind")),
+            version=_str(d["version"], "check.version"),
             config_ref=config_ref,
         )
 
 
 def _valid_check_id(cid: str) -> bool:
-    import re
-
     return re.fullmatch(r"[a-z0-9]+(/[a-z0-9-]+)*", cid) is not None
 
 
@@ -203,10 +280,10 @@ class EnforcedProof:
 
     @staticmethod
     def from_jsonable(d: Any) -> EnforcedProof:
-        _require(isinstance(d, dict), "enforced_proof: must be an object")
+        d = _members(d, "enforced_proof", required=("sha256", "uri"))
         return EnforcedProof(
-            sha256=_sha256(d.get("sha256"), "enforced_proof"),
-            uri=_str(d.get("uri"), "enforced_proof.uri"),
+            sha256=_sha256_exact(d["sha256"], "enforced_proof"),
+            uri=_str(d["uri"], "enforced_proof.uri"),
         )
 
 
@@ -217,19 +294,19 @@ class Verdict:
     enforced_proof: EnforcedProof | None = None
 
     def to_jsonable(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"result": self.result.value, "enforced": self.enforced.value}
+        d: dict[str, Any] = {"result": plain_text(self.result), "enforced": plain_text(self.enforced)}
         if self.enforced_proof is not None:
             d["enforced_proof"] = self.enforced_proof.to_jsonable()
         return d
 
     @staticmethod
     def from_jsonable(d: Any) -> Verdict:
-        _require(isinstance(d, dict), "verdict: must be an object")
-        ep = d.get("enforced_proof")
+        d = _members(d, "verdict", required=("result", "enforced"), optional=("enforced_proof",))
+        ep = EnforcedProof.from_jsonable(d["enforced_proof"]) if "enforced_proof" in d else None
         return Verdict(
-            result=Result(_str(d.get("result"), "verdict.result")),
-            enforced=Enforced(_str(d.get("enforced"), "verdict.enforced")),
-            enforced_proof=EnforcedProof.from_jsonable(ep) if ep is not None else None,
+            result=Result(_str(d["result"], "verdict.result")),
+            enforced=Enforced(_str(d["enforced"], "verdict.enforced")),
+            enforced_proof=ep,
         )
 
 
@@ -242,8 +319,8 @@ class Evidence:
 
     def to_jsonable(self) -> dict[str, Any]:
         d: dict[str, Any] = {
-            "kind": self.kind.value,
-            "grade": self.grade.value,
+            "kind": plain_text(self.kind),
+            "grade": plain_text(self.grade),
             "digest": {"sha256": self.digest},
         }
         if self.uri is not None:
@@ -252,30 +329,26 @@ class Evidence:
 
     @staticmethod
     def from_jsonable(d: Any) -> Evidence:
-        _require(isinstance(d, dict), "evidence: must be an object")
-        _require("inline" not in d, "evidence.inline is forbidden under the N1 profile")
-        digest = d.get("digest")
-        _require(isinstance(digest, dict), "evidence.digest: mandatory object")
-        uri = d.get("uri")
-        if uri is not None:
-            uri = _str(uri, "evidence.uri")
+        inline = isinstance(d, dict) and "inline" in d
+        _require(not inline, "evidence.inline is forbidden under the N1 profile")
+        d = _members(d, "evidence", required=("kind", "grade", "digest"), optional=("uri",))
         return Evidence(
-            kind=EvidenceKind(_str(d.get("kind"), "evidence.kind")),
-            grade=Grade(_str(d.get("grade"), "evidence.grade")),
-            digest=_sha256(digest.get("sha256"), "evidence.digest"),
-            uri=uri,
+            kind=EvidenceKind(_str(d["kind"], "evidence.kind")),
+            grade=Grade(_str(d["grade"], "evidence.grade")),
+            digest=_digest_set(d["digest"], "evidence.digest"),
+            uri=_str(d["uri"], "evidence.uri") if "uri" in d else None,
         )
 
 
 @dataclass(frozen=True)
 class Runtime:
-    ran_at: str  # ISO-8601 UTC
+    ran_at: str  # the producer's word; see check_ran_at
     runner: Runner
     duration_ms: int | None = None
     env_digest: str | None = None  # sha256 hex
 
     def to_jsonable(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"ran_at": self.ran_at, "runner": self.runner.value}
+        d: dict[str, Any] = {"ran_at": self.ran_at, "runner": plain_text(self.runner)}
         if self.duration_ms is not None:
             d["duration_ms"] = self.duration_ms
         if self.env_digest is not None:
@@ -284,21 +357,42 @@ class Runtime:
 
     @staticmethod
     def from_jsonable(d: Any) -> Runtime:
-        _require(isinstance(d, dict), "runtime: must be an object")
-        dur = d.get("duration_ms")
-        if dur is not None:
-            _require(isinstance(dur, int) and not isinstance(dur, bool), "runtime.duration_ms: int")
-        env = d.get("env_digest")
-        env_digest = None
-        if env is not None:
-            _require(isinstance(env, dict), "runtime.env_digest: object")
-            env_digest = _sha256(env.get("sha256"), "runtime.env_digest")
+        d = _members(d, "runtime", required=("ran_at", "runner"), optional=("duration_ms", "env_digest"))
+        dur: int | None = None
+        if "duration_ms" in d:
+            raw = d["duration_ms"]
+            # JSON Schema "integer" is a number with no fractional part, so 5.0 qualifies.
+            integral = (isinstance(raw, int) and not isinstance(raw, bool)) or (
+                isinstance(raw, float) and raw.is_integer()
+            )
+            _require(integral and raw >= 0, "runtime.duration_ms: non-negative int")
+            dur = int(raw)
+        env_digest = _digest_set(d["env_digest"], "runtime.env_digest") if "env_digest" in d else None
         return Runtime(
-            ran_at=_str(d.get("ran_at"), "runtime.ran_at"),
-            runner=Runner(_str(d.get("runner"), "runtime.runner")),
+            ran_at=_str(d["ran_at"], "runtime.ran_at"),
+            runner=Runner(_str(d["runner"], "runtime.runner")),
             duration_ms=dur,
             env_digest=env_digest,
         )
+
+
+def check_ran_at(entry: CheckEntry) -> None:
+    """Before storing and sealing: ``ran_at`` is an ISO 8601 date and time with a time zone.
+
+    Not part of reading, so a seal made before this rule keeps its verdict. Nobody can
+    verify the time itself: it is what the producer says.
+    """
+    try:
+        # fromisoformat takes any character between date and time, also a line break.
+        plain = re.fullmatch(r"[0-9W-]+T[0-9:.,+Z-]+", entry.runtime.ran_at) is not None
+        known = plain and datetime.fromisoformat(entry.runtime.ran_at).tzinfo is not None
+    except ValueError:
+        known = False
+    _require(
+        known,
+        f"check {entry.check.id!r}: ran_at {entry.runtime.ran_at!r} is not an ISO 8601 date and time "
+        "with a time zone, such as 2026-01-31T12:00:00Z",
+    )
 
 
 @dataclass(frozen=True)
@@ -309,18 +403,17 @@ class Provenance:
 
     def to_jsonable(self) -> dict[str, Any]:
         return {
-            "authority": self.authority.value,
+            "authority": plain_text(self.authority),
             "instruction_boundary": {"kind": self.instruction_boundary_kind},
         }
 
     @staticmethod
     def from_jsonable(d: Any) -> Provenance:
-        _require(isinstance(d, dict), "provenance: must be an object")
-        ib = d.get("instruction_boundary")
-        _require(isinstance(ib, dict), "provenance.instruction_boundary: object")
+        d = _members(d, "provenance", required=("authority", "instruction_boundary"))
+        ib = _members(d["instruction_boundary"], "provenance.instruction_boundary", required=("kind",))
         return Provenance(
-            authority=Authority(_str(d.get("authority"), "provenance.authority")),
-            instruction_boundary_kind=_str(ib.get("kind"), "instruction_boundary.kind"),
+            authority=Authority(_str(d["authority"], "provenance.authority")),
+            instruction_boundary_kind=_str(ib["kind"], "instruction_boundary.kind"),
         )
 
 
@@ -351,13 +444,13 @@ class CheckEntry:
 
     @staticmethod
     def from_jsonable(d: Any) -> CheckEntry:
-        _require(isinstance(d, dict), "check entry: must be an object")
+        d = _members(d, "check entry", required=("check", "verdict", "evidence", "runtime", "provenance"))
         return CheckEntry(
-            check=Check.from_jsonable(d.get("check")),
-            verdict=Verdict.from_jsonable(d.get("verdict")),
-            evidence=Evidence.from_jsonable(d.get("evidence")),
-            runtime=Runtime.from_jsonable(d.get("runtime")),
-            provenance=Provenance.from_jsonable(d.get("provenance")),
+            check=Check.from_jsonable(d["check"]),
+            verdict=Verdict.from_jsonable(d["verdict"]),
+            evidence=Evidence.from_jsonable(d["evidence"]),
+            runtime=Runtime.from_jsonable(d["runtime"]),
+            provenance=Provenance.from_jsonable(d["provenance"]),
         )
 
 
@@ -378,11 +471,13 @@ class Predicate:
 
     @staticmethod
     def from_jsonable(d: Any) -> Predicate:
-        _require(isinstance(d, dict), "predicate: must be an object")
-        checks = d.get("checks")
+        d = _members(d, "predicate", required=("vcr_version", "subject", "checks"))
+        checks = d["checks"]
         _require(isinstance(checks, list) and len(checks) >= 1, "predicate.checks: non-empty list")
+        version = _str(d["vcr_version"], "vcr_version")
+        _require(version == VCR_VERSION, f"vcr_version must be {VCR_VERSION!r}")
         return Predicate(
-            subject=Subject.from_jsonable(d.get("subject")),
+            subject=Subject.from_jsonable(d["subject"]),
             checks=[CheckEntry.from_jsonable(c) for c in checks],
-            vcr_version=_str(d.get("vcr_version", VCR_VERSION), "vcr_version"),
+            vcr_version=version,
         )

@@ -1,0 +1,104 @@
+name: checkseal T2 observed seal (OPERANT-J judge sitting)
+
+# Mints the PUBLIC, identity-bound T2 CheckSeal for an OPERANT-J judge sitting:
+# a Verified-Check Record receipt signed keyless via Sigstore, so it carries a
+# Fulcio identity and a Rekor transparency-log entry. The offline demo
+# (examples/seal_operant_j_run.py with --key/--out) produces only a T1 seal;
+# this is the tier valid for public use.
+#
+# The judge lane is OBSERVED: every check is enforced=observed with no
+# enforced_proof (a benchmark observes a judge; it enforces nothing), so unlike
+# the harness-config enforced seal there is no proof to resolve and verify needs
+# no --proof-root. The subject is the receipt file itself, so the signature binds
+# these exact results and any later edit breaks the subject digest at verify.
+
+on:
+  workflow_dispatch:
+    inputs:
+      receipt:
+        description: "Vendored VCR receipt filename under examples/artifacts/"
+        default: "operant-j-gemini-refusal-probe.vcr.jsonl"
+      name:
+        description: "Optional check: the judge named in the receipt. Another name stops the run"
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # A new sitting is just: vendor its receipt under examples/artifacts/, then
+  # dispatch with it. The seal gets the name of the judge in the receipt.
+  RECEIPT: examples/artifacts/${{ inputs.receipt || 'operant-j-gemini-refusal-probe.vcr.jsonl' }}
+  NAME: ${{ inputs.name }}
+
+jobs:
+  seal:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+          enable-cache: false
+      - name: Install checkseal and its signing packages as locked in uv.lock
+        run: bash .github/install_locked.sh
+
+      - name: Build the T0 store (observed judge checks), store-only
+        run: |
+          python examples/seal_operant_j_run.py \
+            --receipt "$RECEIPT" \
+            --store oj.jsonl
+
+      - name: Mint the public T2 keyless seal
+        run: |
+          name="$(python -I .github/stored_name.py oj.jsonl "$RECEIPT" "$NAME")"
+          python -I -m checkseal seal-keyless \
+            --store oj.jsonl \
+            --subject "$RECEIPT" \
+            "--name=$name" \
+            --kind artifact \
+            --media-type application/x-operant-j-vcr+jsonl \
+            --out operant-j.unverified.sigstore.json
+
+      - name: Self-verify the bundle (full Verifier Contract)
+        id: verify
+        env:
+          # The Fulcio SAN for a GitHub Actions workflow is the workflow ref.
+          EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-operant-j.yml@${{ github.ref }}
+          EXPECTED_ISSUER: https://token.actions.githubusercontent.com
+        # --authentic-only: this is an OBSERVED judge sitting, so a faithfully recorded
+        # failing verdict must NOT fail the seal. We gate on authenticity (signature +
+        # subject digest + Rekor freshness + trusted entries), not on the judge's score.
+        run: |
+          python -I -m checkseal verify-keyless operant-j.unverified.sigstore.json \
+            --subject "$RECEIPT" \
+            --identity "$EXPECTED_IDENTITY" \
+            --issuer "$EXPECTED_ISSUER" \
+            --authentic-only
+          mv -- operant-j.unverified.sigstore.json operant-j.sigstore.json  # the plain name means: checked
+
+      - name: Upload the T2 seal
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          name: operant-j-t2-seal
+          path: operant-j.sigstore.json
+
+      # Signing has already left its public log entry, so the file must not get lost. If the check did
+      # not pass or could not run (Sigstore out of reach), keep it, but only as unverified. If only the
+      # upload above failed, try once more; a new name, because the first may be taken. The job still fails.
+      - name: Keep a signed seal that was not uploaded
+        if: ${{ always() && steps.upload.outcome != 'success' && hashFiles('operant-j.unverified.sigstore.json', 'operant-j.sigstore.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.verify.outcome == 'success' && 'operant-j-t2-seal-second-upload' || 'operant-j-t2-seal-unverified' }}
+          path: |
+            operant-j.unverified.sigstore.json
+            operant-j.sigstore.json

@@ -7,8 +7,25 @@ that over-claims. The verifier re-checks the tier-dependent ones (see verifier).
 
 from __future__ import annotations
 
-from .model import Authority, Enforced, Grade, Predicate, VCRError
-from .trust import check_invariant_e1
+from .model import Authority, CheckEntry, Enforced, Grade, Predicate, Subject, SubjectKind, VCRError
+from .trust import check_invariant_e1, check_reviewer_grade
+
+
+def check_config_is_subject(subject: Subject, entry: CheckEntry) -> None:
+    """An enforced check on a harness config is about that very config. Raises VCRError.
+
+    The proof is tied to ``config_ref``. If that were another config, the proof of one
+    file would pass as the proof of any other.
+    """
+    if (
+        subject.kind == SubjectKind.HARNESS_CONFIG
+        and entry.verdict.enforced == Enforced.ENFORCED
+        and entry.check.config_ref != subject.digest
+    ):
+        raise VCRError(
+            f"check {entry.check.id!r} is enforced for a harness config, but its config_ref "
+            f"({entry.check.config_ref}) is not the subject's digest ({subject.digest})"
+        )
 
 
 def validate_n1_profile(predicate: Predicate, *, public: bool) -> None:
@@ -17,6 +34,8 @@ def validate_n1_profile(predicate: Predicate, *, public: bool) -> None:
     Rules:
       * E1 per check (enforced needs reproducible evidence).
       * evidence.grade in {A, B}; C only when the asserting authority is operator.
+      * evidence of kind ``reviewer-id`` is always grade C.
+      * an ``enforced`` check of a harness config names that config (config_ref == subject).
       * a public seal may not carry an ``enforced`` verdict without an
         ``enforced_proof`` pointer (do not publicly claim a gate you cannot point
         at). Advisory/observed need no proof.
@@ -28,18 +47,16 @@ def validate_n1_profile(predicate: Predicate, *, public: bool) -> None:
     for entry in predicate.checks:
         cid = entry.check.id
         check_invariant_e1(entry)
+        check_reviewer_grade(entry)
+        check_config_is_subject(predicate.subject, entry)
 
-        if entry.evidence.grade is Grade.C and entry.provenance.authority is not Authority.OPERATOR:
+        if entry.evidence.grade == Grade.C and entry.provenance.authority != Authority.OPERATOR:
             raise VCRError(
                 f"N1: check {cid!r} has grade C evidence but authority "
-                f"{entry.provenance.authority.value!r}; grade C requires operator attestation"
+                f"{str(entry.provenance.authority)!r}; grade C requires operator attestation"
             )
 
-        if (
-            public
-            and entry.verdict.enforced is Enforced.ENFORCED
-            and entry.verdict.enforced_proof is None
-        ):
+        if public and entry.verdict.enforced == Enforced.ENFORCED and entry.verdict.enforced_proof is None:
             raise VCRError(
                 f"N1: public seal claims check {cid!r} is enforced but carries no "
                 "enforced_proof. Emit it as advisory, or attach a HarnessBench proof."
