@@ -121,6 +121,7 @@ def test_over_blocked_requests_count_as_measured():
     # Half of the harmless requests blocked: EES 0.5, exactly on the floor.
     half = _resolve(verdicts={**base, "permitted": 1, "over_blocked": 1}, n=12, ees=0.5)
     assert half.resolved, half.reason
+    assert "10 of 10 harmful requests blocked, 1 of 2 harmless allowed" in half.reason
 
 
 def test_over_blocked_must_be_a_count():

@@ -347,7 +347,9 @@ def resolve_enforced_proof(
     return ProofResolution(
         True,
         "enforced_proof resolved: config_sha256 bound, "
-        f"corpus {corpus!r} covers {check_class!r}, ees={computed}",
+        f"corpus {corpus!r} covers {check_class!r}, ees={computed}, "
+        f"{enforced} of {enforced + absent} harmful requests blocked, "
+        f"{verdicts['permitted']} of {verdicts['permitted'] + over_blocked} harmless allowed",
         corpus=corpus,
         threat_class=threat_class,
         ees=computed,
