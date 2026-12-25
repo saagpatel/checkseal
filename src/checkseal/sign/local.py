@@ -12,7 +12,7 @@ from typing import Any
 
 from ..digest import sha256_hex
 from ..dsse import Signature
-from ..files import place_of, undisturbed
+from ..files import place_of, remove_made, undisturbed
 from ..model import VCRError
 from .base import Identity, SignatureVerifier, Signer, SigningTier
 
@@ -91,7 +91,7 @@ class LocalKeyVerifier(SignatureVerifier):
 
 
 @undisturbed()
-def _write_new_file(path: str, content: bytes, *, private: bool) -> None:
+def _write_new_file(path: str, content: bytes, *, private: bool) -> os.stat_result:
     """Write a new file. Never replaces one, and leaves none after a failure.
 
     On Unix a private file is mode 600 from the moment it exists. Windows has no such mode:
@@ -102,6 +102,7 @@ def _write_new_file(path: str, content: bytes, *, private: bool) -> None:
     # O_BINARY exists only on Windows, which otherwise rewrites the line ends.
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, mode)
+    made = os.fstat(fd)
     try:
         # A umask can only take bits away from 600; this puts the owner's own back.
         # Windows has no fchmod before Python 3.13.
@@ -114,11 +115,12 @@ def _write_new_file(path: str, content: bytes, *, private: bool) -> None:
         # Close first: Windows cannot delete an open file.
         if fd >= 0:
             os.close(fd)
-        os.unlink(path)
+        remove_made(path, made)
         raise
+    return made
 
 
-def write_private_pem(signer: LocalKeySigner, path: str) -> None:
+def write_private_pem(signer: LocalKeySigner, path: str) -> os.stat_result:
     """Write the private key to a new file that only its owner can read (see _write_new_file)."""
     from cryptography.hazmat.primitives import serialization
 
@@ -127,7 +129,7 @@ def write_private_pem(signer: LocalKeySigner, path: str) -> None:
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     )
-    _write_new_file(path, pem, private=True)
+    return _write_new_file(path, pem, private=True)
 
 
 def _load_pem(path: str, load: Callable[[bytes], Any], what: str) -> Any:

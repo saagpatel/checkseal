@@ -30,6 +30,7 @@ from checkseal.bundle import canonical_manifest
 from checkseal.files import append_whole, written_together
 from checkseal.model import Enforced, EnforcedProof
 from checkseal.seal import Seal
+from checkseal.sign import local
 from checkseal.sign.base import SigningTier
 from checkseal.sign.local import LocalKeySigner, write_private_pem
 from checkseal.store import CheckResult, JsonlSealStore, readable_payload
@@ -706,7 +707,9 @@ def test_the_old_file_is_put_back_or_kept_and_named(tmp_path, monkeypatch, capsy
     new, manifest = _pair(tmp_path, "A"), tmp_path / "one/manifest"
     if not locks:
         monkeypatch.setattr(checkseal.files, "fcntl", None)
-    monkeypatch.setattr(os.path, "samestat", lambda *_stats: False)
+    monkeypatch.setattr(
+        os.path, "samestat", lambda one, two: stat.S_ISDIR(one.st_mode) and one.st_ino == two.st_ino
+    )
     if at_place == "unreadable":
         monkeypatch.setattr(Path, "read_bytes", _fail)
     _after_replace(monkeypatch, 1, manifest.unlink if at_place == "gone" else lambda: None, fails=True)
@@ -772,3 +775,36 @@ def test_what_is_written_is_what_was_checked(tmp_path, signed, monkeypatch, caps
     assert {p.name for p in checked.iterdir()} == ({*WRITES[command]} if turned else set())
     assert not list(other.iterdir())
     assert turned or not signed or '\n{"public": "seal"}\n-----END' in capsys.readouterr().err
+
+
+@pytest.mark.skipif(checkseal.files.fcntl is None, reason="needs file locks")
+@pytest.mark.parametrize(
+    "job", ["store", "keygen", "put back", "pair", "pair, folder", "seal", "seal, folder"]
+)
+def test_a_folder_swapped_meanwhile_is_noticed(tmp_path, monkeypatch, capsys, job):
+    checked, other = tmp_path / "checked", Path(shutil.copytree(FIXTURE_BUNDLE, tmp_path / "other"))
+    _ = checked.mkdir(), job == "store" or (other / "x").write_bytes(b"new")  # a new store in a bundle
+    before = _snapshot(other)
+    place = checkseal.files.check_outputs({"--x": str(checked / "x")}, {}, grows=["--x"])["--x"]
+    owner, name = (local, "write_public_pem") if job == "keygen" else (checkseal.files.fcntl, "flock")
+
+    def change(*args):
+        monkeypatch.undo()
+        checked.rename(tmp_path / "moved")
+        other.rename(checked) if "folder" in job else checked.symlink_to(other)
+        return args and getattr(owner, name)(*args)
+
+    monkeypatch.setattr(owner, name, change)
+    if job == "put back":
+        monkeypatch.undo(), _after_replace(monkeypatch, 1, change, fails=True)
+    with pytest.raises(OSError, match="replaced|no space"):
+        {
+            "store": lambda: JsonlSealStore(place).append(CheckResult(make_subject(), make_entry())),
+            "keygen": lambda: main(["keygen", f"--out={place}", f"--pub={checked / 'pub'}"]) == 2 and _fail(),
+            "put back": lambda: _run({place: b"new", str(checked / "y"): b"new"}),
+            "pair": lambda: _run({place: b"new"}),
+            "seal": lambda: checkseal.files.write_after(place, lambda: pytest.fail("signed")),
+        }[job.split(",")[0]]()
+    assert _snapshot(checked.resolve()) == before
+    if job == "keygen":  # the new private key is where it was made, and the error says so
+        assert local.load_private_signer(str(tmp_path / "moved/x")) and place in capsys.readouterr().err

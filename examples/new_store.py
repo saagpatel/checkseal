@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 
+from checkseal.files import place_of
 from checkseal.model import CheckEntry, Subject
 from checkseal.store import CheckResult, JsonlSealStore
 
@@ -15,6 +16,7 @@ def create_store(path: str, subject: Subject, entries: list[CheckEntry]) -> Json
     The store is written under another name first. After a failure there is nothing at
     `path`, or the whole store, so nobody can seal a part of the results as if it were all of them.
     """
+    path = place_of(path)
     with tempfile.TemporaryDirectory(prefix=".checkseal-", dir=os.path.dirname(path) or ".") as folder:
         whole = os.path.join(folder, "store")
         JsonlSealStore(whole).append_new([CheckResult(subject, entry) for entry in entries])
