@@ -3,7 +3,8 @@
 // This is the /receipts verifier. It does the steps a browser CAN do soundly and
 // says loudly which it cannot. It deliberately does NOT claim to be the full
 // Verifier Contract: re-execution (step 3), enforced_proof resolution against
-// HarnessBench (step 4), and full Rekor inclusion-proof checking are CLI-only.
+// HarnessBench (step 4), full Rekor inclusion-proof checking and the profile rules
+// (N1 and agent tooling) are CLI-only.
 //
 // What it DOES check:
 //   1. recompute the live subject digest (SubtleCrypto) and compare to the seal.
@@ -44,6 +45,7 @@ const NOT_CHECKED = [
   "step 3 re-execution of enforced Grade-A checks",
   "step 4 enforced_proof resolution against HarnessBench",
   "step 2 full Rekor inclusion-proof (only the signature is checked here)",
+  "profile rules (evidence needed for enforced and grade C, agent-tooling profile)",
 ];
 
 const subtle = (globalThis.crypto || {}).subtle;

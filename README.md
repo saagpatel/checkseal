@@ -41,7 +41,8 @@ resolver is supplied. Proof and re-execution work runs only after authentication
 and subject binding succeed. The browser verifier at
 [`examples/receipts.html`](examples/receipts.html) checks a smaller subset: the
 subject digest, Statement/predicate coupling, Ed25519 signature, and trust floor.
-It does not verify Rekor inclusion, re-execution, or HarnessBench proofs.
+It does not verify Rekor inclusion, re-execution, HarnessBench proofs, or the
+profile rules.
 
 ## Profiles
 

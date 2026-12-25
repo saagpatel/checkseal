@@ -163,3 +163,10 @@ test("malformed entries and tampered payloads produce failed reports", async () 
     assert.equal(failed.authenticSubset, false);
   }
 });
+
+test("the report names the rules it does not apply", async () => {
+  const r = await verifySeal({ envelope: null, artifactBytes: new Uint8Array() });
+  for (const words of ["profile rules", "grade C", "agent-tooling"]) {
+    assert.ok(renderReport(r).includes(words), words);
+  }
+});
