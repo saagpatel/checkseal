@@ -12,7 +12,7 @@ from typing import Any
 
 from ..digest import sha256_hex
 from ..dsse import Signature
-from ..files import undisturbed
+from ..files import place_of, undisturbed
 from ..model import VCRError
 from .base import Identity, SignatureVerifier, Signer, SigningTier
 
@@ -97,6 +97,7 @@ def _write_new_file(path: str, content: bytes, *, private: bool) -> None:
     On Unix a private file is mode 600 from the moment it exists. Windows has no such mode:
     there the file gets the permissions of its folder.
     """
+    path = place_of(path)
     mode = 0o600 if private else 0o666  # the umask takes its part away
     # O_BINARY exists only on Windows, which otherwise rewrites the line ends.
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)

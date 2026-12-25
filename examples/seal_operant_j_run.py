@@ -39,7 +39,8 @@ def main() -> None:
     ap.add_argument("--key", help="T1 private key; omit for store-only (CI T2) mode")
     ap.add_argument("--out", help="T1 seal output; omit for store-only (CI T2) mode")
     args = ap.parse_args()
-    check_outputs({"--store": args.store, "--out": args.out}, {"--receipt": args.receipt, "--key": args.key})
+    inputs = {"--receipt": args.receipt, "--key": args.key}
+    args.out = check_outputs({"--store": args.store, "--out": args.out}, inputs).get("--out")
     if bool(args.key) != bool(args.out):
         raise SystemExit(
             "--key and --out must be given together (T1 demo) or both omitted (store-only for CI T2)"
