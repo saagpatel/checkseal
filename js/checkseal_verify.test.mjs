@@ -166,9 +166,7 @@ test("malformed entries and tampered payloads produce failed reports", async () 
 
 test("the report names the rules it does not apply", async () => {
   const r = await verifySeal({ envelope: null, artifactBytes: new Uint8Array() });
-  for (const words of ["profile rules", "E1", "config_ref", "grade C needs operator authority",
-    "reviewer-id only with grade C", "agent-tooling",
-    "Rekor", "log time", "signer's certificate"]) {
+  for (const words of ["re-execution", "enforced_proof", "Rekor", "log time", "signer's certificate"]) {
     assert.ok(renderReport(r).includes(words), words);
   }
 });
@@ -200,6 +198,21 @@ test("a genuine seal reads as a pass only when its checks passed", async () => {
       assert.equal(r.entries[i].result, result);
       assert.equal(lines[4 + i].includes(`result=${result} (not run)`), skipped, lines[4 + i]);
     });
+  }
+});
+
+test("an enforced check is shown as a claim, and without a proof it is no pass", async () => {
+  const f = fixture();
+  const key = `-----BEGIN PUBLIC KEY-----\n${f.pubkey_raw_b64}\n-----END PUBLIC KEY-----\n`;
+  const [artifactBytes, publicKeyRaw] = [b64(f.artifact_b64), b64(f.pubkey_raw_b64)];
+  for (const [name, verdict] of [["proof", "PASS"], ["no proof", "signed, but NOT EVERY CHECK CAN BE TRUSTED"]]) {
+    const report = renderReport(await verifySeal({ envelope: f.recorded[name], artifactBytes, publicKeyRaw }));
+    const card = await pageText({ seal: JSON.stringify(f.recorded[name]), key }, artifactBytes);
+    for (const text of [report, card.textContent]) {
+      assert.ok(text.includes(`browser-checkable subset: ${verdict}`), text);
+      assert.ok(text.includes("enforced + reproducible; claimed, not checked here"), text);
+      assert.equal(text.includes("enforced verdict with no enforced_proof"), name === "no proof", text);
+    }
   }
 });
 

@@ -13,9 +13,10 @@ import copy
 import json
 from collections.abc import Iterator
 from typing import Any
+from unittest import mock
 
 import pytest
-from hypothesis import event, example, given
+from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
 from _invariant_support import (
@@ -37,6 +38,7 @@ from _invariant_support import (
 )
 from checkseal.digest import canonical_bytes, sha256_hex
 from checkseal.dsse import PAYLOAD_TYPE, Envelope, b64decode_canonical, pae
+from checkseal.hbresolve import ProofResolution
 from checkseal.json_utils import loads_unique_json
 from checkseal.model import Enforced, Predicate, Subject, VCRError
 from checkseal.statement import build_statement, statement_bytes
@@ -309,6 +311,48 @@ def test_signed_payload_subset_verdicts_are_equal(js: JsWorker, sample: tuple[by
     out = verify_line(line, artifact=artifact)
     event(f"subset verdict: {'PASS' if js_ok else 'refused'}")
     assert js_ok is py_subset_accepts(out), (payload[:300], reply, out.describe()[:300])
+
+
+# INV-J11: no PASS in the browser when the seal itself breaks a rule. All that lies
+# outside the seal (re-execution, proof report) is taken as fine here.
+_MCPB = "application/vnd.mcpb+zip"
+_KINDS = ["artifact", "harness_config", "skill_bundle", "mcp_server", "x", "Skill_Bundle", "\x1fmcp_server "]
+_TYPES = ["", "text/plain", "a", "a/b; c", _MCPB, f"{_MCPB};x", _MCPB.upper(), f" {_MCPB}\x85"]
+
+
+@given(st.data())
+@settings(max_examples=600)
+def test_the_browser_passes_exactly_what_the_seal_itself_allows(js: JsWorker, data: st.DataObject) -> None:
+    def pick(*values: Any) -> Any:
+        return copy.deepcopy(data.draw(st.sampled_from(values)))
+
+    statement = json.loads(MINIMAL.envelope.payload)
+    subject, (first,) = statement["predicate"]["subject"], statement["predicate"]["checks"]
+    subject |= {"kind": pick(*_KINDS), **pick({}, *({"mediaType": media_type} for media_type in _TYPES))}
+    configs = [{}, *[{"config_ref": subject["digest"]}] * 2, {"config_ref": {"sha256": "0" * 64}}]
+    proofs = [{}, {"enforced_proof": {"sha256": "0" * 64, "uri": "r"}}]
+    results = ["pass"] * 4 + ["fail", "error", "over_blocked", "skip", "n/a"]
+    entries = statement["predicate"]["checks"] = [copy.deepcopy(first) for _ in range(pick(1, 2))]
+    for entry in entries:
+        entry["check"] = {"id": pick("scan/a", "scan/a", "runtime/a", "scan"), "version": "1"} | pick(
+            *configs
+        )
+        entry["check"]["kind"] = pick("review", "review", "guard")
+        entry["verdict"] = {"result": pick(*results), "enforced": pick("enforced", "advisory")}
+        entry["verdict"] |= pick(*proofs)
+        entry["evidence"]["kind"] = pick("log-digest", "log-digest", "reviewer-id")
+        entry["evidence"]["grade"] = pick(*"AABBC")
+        entry["provenance"]["authority"] = pick("operator", "agent")
+    line = envelope_line(resign(canonical_bytes(statement)))
+    resolves = mock.Mock(side_effect=lambda e, *_a, **_k: ProofResolution(e.check.config_ref is not None, ""))
+    with mock.patch("checkseal.verify.resolve_enforced_proof", resolves):
+        out = verify_line(line, artifact=MINIMAL.artifact, case=MINIMAL)
+    _, reply = js_accepts(js, line, MINIMAL.artifact)
+    assert out.report is not None
+    event(reply["verdict"])
+    assert (reply["verdict"] == "PASS") is out.report.ok, (reply["text"], out.report.render())
+    trusted = [entry["problem"] is None for entry in reply["report"]["entries"]]
+    assert trusted == [entry.trusted for entry in out.report.entries], (reply["text"], out.report.render())
 
 
 # INV-J8: the JS verifier returns a report, never throws ----------------------

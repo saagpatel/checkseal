@@ -3,8 +3,7 @@
 // This is the /receipts verifier. It does the steps a browser CAN do soundly and
 // says loudly which it cannot. It deliberately does NOT claim to be the full
 // Verifier Contract: re-execution (step 3), enforced_proof resolution against
-// HarnessBench (step 4), full Rekor inclusion-proof checking and the profile rules
-// (N1 and agent tooling) are CLI-only.
+// HarnessBench (step 4) and full Rekor inclusion-proof checking are CLI-only.
 //
 // What it DOES check:
 //   1. recompute the live subject digest (SubtleCrypto) and compare to the seal.
@@ -14,6 +13,7 @@
 //      hint exactly as the Python verifier does. A T2 Sigstore bundle has another
 //      format and an ECDSA key, so only the CLI can check it.
 //   5. render trust_floor per check, never a bare "enforced".
+//   and refuse what breaks a rule in the seal itself (E1, N1, agent tooling, no proof),
 //   and say whether the recorded checks passed. A genuine seal can record failures or
 //   checks that never ran, so authenticSubset alone does not mean that anything passed.
 //
@@ -48,9 +48,6 @@ const NOT_CHECKED = [
   "step 3 re-execution of enforced Grade-A checks",
   "step 4 enforced_proof resolution against HarnessBench",
   "step 2 Rekor inclusion proof, log time and the signer's certificate (only the signature is checked here)",
-  "profile rules (E1: enforced needs grade A, or grade B with a config_ref; grade C needs operator authority; " +
-    "reviewer-id only with grade C; an enforced check of a harness_config has the subject's digest as " +
-    "config_ref; the agent-tooling profile)",
   "the time a check says it ran (the producer's word, which no verifier can check)",
 ];
 
@@ -430,6 +427,7 @@ async function verifyParsed(envelope, artifactBytes, publicKeyRaw) {
   }
 
   // step 5: render trust_floor per check.
+  const tooling = toolingProblem(predicate);
   const entries = predicate.checks.map((entry) => {
     const { floor, label } = trustFloor(entry);
     return {
@@ -438,6 +436,7 @@ async function verifyParsed(envelope, artifactBytes, publicKeyRaw) {
       enforced: entry.verdict.enforced,
       trustFloor: floor,
       trustFloorLabel: label,
+      problem: tooling ?? checkProblem(entry, predicate.subject), // null, or why it cannot be trusted
     };
   });
 
@@ -462,6 +461,44 @@ function kindText({ kind, mediaType }) {
   return oneLine(`${kind}${mark}, ${mediaType === undefined ? "no media type" : `media type ${mediaType}`}`);
 }
 
+// Rules that the seal itself can break. They mirror checkseal.trust, profile and verify.
+const TOOLING_TYPES = ["application/vnd.checkseal.bundle-manifest+json", "application/vnd.mcpb+zip"];
+const PLAIN_TYPE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/;
+// What Python takes as white space. \s differs in a few characters.
+const SPACE = /[\x09-\x0d\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+const words = (s) => s.toLowerCase().split(SPACE).filter(Boolean);
+
+// Why the command line tool can never trust this check, or null.
+function checkProblem({ check, verdict, evidence, provenance }, subject) {
+  const enforced = verdict.enforced === "enforced";
+  const config = own(check.config_ref, "sha256");
+  const reproducible = evidence.grade === "A" || (evidence.grade === "B" && config !== undefined);
+  if (enforced && !reproducible) return "enforced needs evidence of grade A, or grade B with a config_ref";
+  if (evidence.kind === "reviewer-id" && evidence.grade !== "C") return "reviewer-id evidence is always grade C";
+  const foreign = subject.kind === "harness_config" && config !== subject.digest.sha256;
+  if (enforced && foreign) return "enforced for a harness config needs the subject's digest as config_ref";
+  const proof = Object.hasOwn(verdict, "enforced_proof");
+  if (enforced && !proof) return "gate unproven: enforced verdict with no enforced_proof";
+  if (proof && config === undefined) return "gate unproven: a proof needs the config_ref that it is about";
+  if (evidence.grade === "C" && provenance.authority !== "operator") return "grade C needs operator authority";
+  return null;
+}
+
+// The agent-tooling profile. One broken rule makes every check of the seal untrusted.
+function toolingProblem({ subject, checks }) {
+  const { kind, mediaType } = subject;
+  const known = TOOLING_TYPES.includes(words((mediaType ?? "").split(/[;,]/)[0]).join(""));
+  const [first, ...more] = words(kind);
+  if (!known && (more.length > 0 || !["skill_bundle", "mcp_server"].includes(first))) return null;
+  const fits = ["skill_bundle", "mcp_server", "artifact"].includes(kind) && mediaType !== undefined &&
+    PLAIN_TYPE.test(mediaType) && (!known || TOOLING_TYPES.includes(mediaType)) &&
+    checks.every((entry) => entry.check.id.startsWith("scan/") && entry.check.kind === "review" &&
+      Object.hasOwn(entry.check, "config_ref") && entry.verdict.enforced !== "enforced" &&
+      ["pass", "fail", "error"].includes(entry.verdict.result) && entry.evidence.grade !== "C" &&
+      checkProblem(entry, subject) === null);
+  return fits ? null : "the seal breaks the agent-tooling profile (the command line tool says where)";
+}
+
 function somePassed(entries) { return entries.some((e) => e.result === "pass"); }
 
 // The recorded result in words. A skipped check must not look like one that passed.
@@ -469,9 +506,15 @@ export function resultText(result) {
   return NOT_RUN_RESULTS.includes(result) ? `${result} (not run)` : result;
 }
 
-// The one line to show for a report: PASS only when at least one check passed.
+// The floor in words. Nothing here re-runs a check or opens a proof, so enforced stays a claim.
+export function floorText(e) {
+  return e.enforced === "enforced" ? `${e.trustFloorLabel}; claimed, not checked here` : e.trustFloorLabel;
+}
+
+// The one line to show for a report: PASS only when no check breaks a rule and at least one passed.
 export function subsetVerdict(r) {
   if (!r.authenticSubset) return "FAIL";
+  if (r.entries.some((e) => e.problem !== null)) return "signed, but NOT EVERY CHECK CAN BE TRUSTED";
   if (!somePassed(r.entries)) return "authentic, but NO CHECK PASSED";
   return r.checksPassed ? "PASS" : "authentic, but NOT EVERY CHECK PASSED";
 }
@@ -484,7 +527,8 @@ export function renderReport(r) {
     `signature: ${r.signatureOk ? "OK" : "INVALID"} - ${r.signatureReason}`,
   ];
   for (const e of r.entries) {
-    lines.push(`  - ${e.checkId}: result=${resultText(e.result)} floor=${e.trustFloor} (${e.trustFloorLabel})`);
+    lines.push(`  - ${e.checkId}: result=${resultText(e.result)} floor=${e.trustFloor} (${floorText(e)})`);
+    if (e.problem !== null) lines.push(`      NOT TRUSTED: ${e.problem}`);
   }
   lines.push(`checks passed: ${r.checksPassed ? "yes" : "NO"}`);
   lines.push(`browser-checkable subset: ${subsetVerdict(r)}`);
