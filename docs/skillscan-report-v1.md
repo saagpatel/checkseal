@@ -56,7 +56,8 @@ refusal, not a wrong seal.
   the archive bytes for `.mcpb`/registry artifacts. The sealer recomputes this from the bundle
   and refuses on mismatch.
 - `subject.media_type`: `application/vnd.checkseal.bundle-manifest+json` for the directory form,
-  the artifact's own type otherwise (`application/vnd.mcpb+zip` for `.mcpb`).
+  the artifact's own type otherwise (`application/vnd.mcpb+zip` for `.mcpb`). The sealer refuses a
+  directory with any other type, and a file with the manifest type.
 - `ruleset.config_sha256`: sha256 of the canonical JSON (sorted keys, compact separators, UTF-8)
   of the scanner's rule table — every rule id mapped to its pattern definition — so the digest
   moves whenever any rule changes. This becomes the seal's `check.config_ref`: the verdict is

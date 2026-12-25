@@ -133,6 +133,11 @@ def derive_subject(report: dict[str, Any], bundle_path: str | Path) -> tuple[Sub
         )
         manifest_bytes, live = canonical_manifest(path)
     elif path.is_file():
+        _require(
+            media_type != BUNDLE_MANIFEST_MEDIA_TYPE,
+            f"media_type {BUNDLE_MANIFEST_MEDIA_TYPE!r} is only for a directory; "
+            f"{path} is a file and needs its own media type",
+        )
         live = archive_digest(path)
     else:
         raise VCRError(f"bundle path does not exist: {path}")

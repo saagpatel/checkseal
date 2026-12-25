@@ -227,3 +227,20 @@ def test_a_report_that_lists_a_check_twice_is_refused():
     for checks in ([failed, passed], [passed, failed], [passed, passed]):
         with pytest.raises(VCRError, match="scan/injection-patterns.*more than once"):
             seed_from_report(make_report(checks=checks), FIXTURE_BUNDLE)
+
+
+@pytest.mark.parametrize("kind", ["skill_bundle", "mcp_server"])
+def test_an_archive_reported_as_a_folder_manifest_is_refused(tmp_path, kind):
+    """The digest is right, but the media type would tell a reader to build a folder manifest."""
+    mcpb = tmp_path / "demo.mcpb"
+    mcpb.write_bytes(b"PK archive bytes")
+    report = make_report(
+        subject={
+            "kind": kind,
+            "name": "mcp-server/demo@1.0.0",
+            "digest": sha256_hex(mcpb.read_bytes()),
+            "media_type": BUNDLE_MANIFEST_MEDIA_TYPE,
+        }
+    )
+    with pytest.raises(VCRError, match="only for a directory"):
+        seed_from_report(report, mcpb)
