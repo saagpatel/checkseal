@@ -96,6 +96,8 @@ onto scanner detector families (MCPAudit is the reference emitter, arriving in P
 - `check.version` = the scanner version that ran.
 - `check.config_ref` = sha256 of the scan-configuration manifest, **mandatory** — it pins which
   ruleset produced the verdict. A verdict from an unpinned ruleset is not reproducible.
+- `runtime.ran_at` = when the scan ran: an ISO 8601 date and time with a time zone, checked when
+  storing and sealing. It is the producer's word; the verifier prints it but cannot check it.
 - The **`runtime/` namespace is reserved** for runtime-behavior receipts (sandboxed observation
   with fetched payloads pinned by digest). Profile v0.1 **rejects** any `runtime/` check so
   half-specified runtime claims cannot ship; the namespace unlocks when the runtime receipt is

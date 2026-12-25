@@ -35,12 +35,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.13.9"
           python-version: "3.12"
-      - name: Install checkseal with the keyless extra
-        run: pip install ".[keyless]"
+          enable-cache: false
+      - name: Install checkseal and its signing packages as locked in uv.lock
+        run: bash .github/install_locked.sh
 
+      # --runner fleet: the benchmark ran before, outside CI. This job only signs its report.
       - name: Build the T0 store (enforced check), store-only
         run: |
           python examples/seal_harness_config.py \
@@ -48,6 +51,7 @@ jobs:
             --report "$REPORT" \
             --report-uri "$REPORT" \
             --as-of 2026-08-16 \
+            --runner fleet \
             --store hc.jsonl
 
       - name: Mint the public T2 keyless seal

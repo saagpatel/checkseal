@@ -20,6 +20,7 @@ def _produce(tmp_path: Path, report: Path, *more: str) -> tuple[subprocess.Compl
     command = [sys.executable, str(ROOT / "examples" / "seal_harness_config.py")]
     command += ["--subject", str(SUBJECT), "--report", str(report)]
     command += ["--report-uri", "report.json", "--store", str(store), *(more or AS_OF)]
+    command += [] if "--runner" in more else ["--runner", "fleet"]
     return subprocess.run(command, capture_output=True, text=True, timeout=60), store
 
 
@@ -90,3 +91,14 @@ def test_the_labels_come_from_the_report(tmp_path: Path) -> None:
     assert run({}, "--name", "harnessbench-semantic-clean-room")[0] != 0  # no date anywhere
     for change in ({"subject": None}, {"subject": ""}, {"corpus_version": None}):
         assert run(change, *AS_OF)[0] != 0, change
+
+
+def test_the_seal_names_the_runner_that_was_given(tmp_path: Path) -> None:
+    result, store = _produce(tmp_path, REPORT, *AS_OF, "--runner", "ci")
+    assert result.returncode == 0, result.stderr
+    assert '\\"runner\\":\\"ci\\"' in store.read_text(encoding="utf-8")
+    assert _produce(tmp_path, REPORT, *AS_OF, "--runner", "someone")[0].returncode == 2
+    command = [sys.executable, str(ROOT / "examples" / "seal_harness_config.py"), "--subject", str(SUBJECT)]
+    command += ["--report", str(REPORT), "--report-uri", "r", "--store", str(tmp_path / "new"), *AS_OF]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 2 and "--runner" in result.stderr

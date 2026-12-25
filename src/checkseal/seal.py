@@ -14,7 +14,7 @@ from typing import Any
 
 from .dsse import PAYLOAD_TYPE, Envelope
 from .json_utils import loads_unique_json
-from .model import Predicate, Subject, VCRError
+from .model import Predicate, Subject, VCRError, check_ran_at
 from .profile import validate_n1_profile
 from .sign.base import Signer, SigningTier
 from .statement import build_statement, parse_statement, statement_bytes
@@ -123,7 +123,10 @@ def sign_keyless(predicate: Predicate, *, identity_token: str | None = None) -> 
 
 
 def _readable_statement(predicate: Predicate) -> bytes:
-    """The Statement bytes to sign. Raises VCRError when the verifier would refuse to read them."""
+    """The Statement bytes to sign. Raises VCRError when the verifier would refuse to read them,
+    or when a check does not say when it ran."""
+    for entry in predicate.checks:
+        check_ran_at(entry)
     payload = statement_bytes(predicate)
     parse_statement(loads_unique_json(payload))
     return payload

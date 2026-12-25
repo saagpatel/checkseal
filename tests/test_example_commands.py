@@ -19,7 +19,7 @@ RECEIPT = ARTIFACTS / "operant-j-gemini-refusal-probe.vcr.jsonl"
 MANIFEST = ARTIFACTS / "harnessbench-semantic-clean-room.config-manifest.json"
 REPORT = ARTIFACTS / "harnessbench-semantic-clean-room.v1.json"
 HARNESS = ["--subject", str(MANIFEST), "--report", str(REPORT), "--report-uri", "r.json"]
-HARNESS += ["--as-of", "2026-08-16"]
+HARNESS += ["--as-of", "2026-08-16", "--runner", "fleet"]
 HOSTILE = "a'; touch pwned; echo '$(touch pwned)"
 
 

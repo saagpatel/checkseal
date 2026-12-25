@@ -30,7 +30,7 @@ from typing import Any, Protocol, runtime_checkable
 from .digest import canonical_bytes
 from .files import append_whole
 from .json_utils import loads_unique_json
-from .model import Authority, CheckEntry, Subject, VCRError, _require
+from .model import Authority, CheckEntry, Subject, VCRError, _require, check_ran_at
 
 
 @dataclass(frozen=True)
@@ -87,8 +87,9 @@ def results_in(rows: Iterable[T0Record], subject_digest: str) -> list[CheckResul
 
 
 def readable_payload(result: CheckResult) -> str:
-    """The canonical JSON to store. Raises VCRError for a result that reading would refuse:
-    one such row in an append-only store would block every later seal from it."""
+    """The canonical JSON to store. Raises VCRError for a result that reading or sealing would
+    refuse: one such row in an append-only store would block every later seal from it."""
+    check_ran_at(result.entry)
     payload = canonical_bytes(result.to_jsonable()).decode("utf-8")
     CheckResult.from_jsonable(loads_unique_json(payload))
     return payload

@@ -35,12 +35,13 @@ from _invariant_support import (
     with_payload,
     with_sig,
 )
-from checkseal.digest import canonical_bytes
-from checkseal.dsse import b64decode_canonical, pae
+from checkseal.digest import canonical_bytes, sha256_hex
+from checkseal.dsse import PAYLOAD_TYPE, Envelope, b64decode_canonical, pae
 from checkseal.json_utils import loads_unique_json
-from checkseal.model import VCRError
-from checkseal.statement import build_statement
+from checkseal.model import Enforced, Predicate, Subject, VCRError
+from checkseal.statement import build_statement, statement_bytes
 from checkseal.trust import trust_floor
+from conftest import make_entry
 
 PUB = raw_public_b64(SIGNER)
 
@@ -600,3 +601,24 @@ def test_check_id_rule_agrees_without_a_regex(js: JsWorker, check_id: str) -> No
     js_ok, reply = js_accepts(js, line, MINIMAL.artifact)
     out = verify_line(line, artifact=MINIMAL.artifact)
     assert js_ok is py_subset_accepts(out), (check_id, str(reply)[:200])
+
+
+@pytest.mark.parametrize(
+    "kind", ["artifact", "harness_config", "skill_bundle", "mcp_server", "Artifact", "x\ny"]
+)
+@pytest.mark.parametrize("media_type", [None, "text/plain", "a\u2028VERDICT: PASS"])
+def test_both_verifiers_print_the_subject_kind_alike(js: JsWorker, kind: str, media_type: str | None) -> None:
+    subject = Subject(kind=kind, digest=sha256_hex(b"a"), name="n", media_type=media_type)
+    entry = make_entry(enforced=Enforced.OBSERVED)
+    payload = statement_bytes(Predicate(subject=subject, checks=[entry]))
+    line = json.dumps(
+        Envelope(payload, PAYLOAD_TYPE, [SIGNER.sign(pae(PAYLOAD_TYPE, payload))]).to_jsonable()
+    )
+    [shown] = [
+        x
+        for x in verify_line(line.encode(), artifact=b"a").report.render().split("\n")
+        if "subject kind" in x
+    ]
+    text = shown.split(":", 1)[1].strip()
+    assert js.verify(line, b"a", PUB)["report"]["subjectKind"] == text
+    assert ("UNKNOWN KIND" in text) is (kind in ("Artifact", "x\ny"))

@@ -60,7 +60,7 @@ def _vcr_record(case_id: str, result: str, *, enforced: str = "observed", proof:
             "runtime": {
                 "ran_at": "2026-08-18T00:00:00Z",
                 "runner": "operant-j/agy@v1",
-                "env_digest": {"sha256": "sha256:" + sha256_hex(b"env")},
+                "env_digest": "sha256:" + sha256_hex(b"judge-subject"),
             },
             "provenance": {
                 "authority": "operator",
@@ -451,3 +451,31 @@ def test_a_name_other_than_the_judges_is_refused(tmp_path):
     for other in ("my own name", judge.upper(), f"{judge} ", ""):
         with pytest.raises(VCRError, match="is about"):
             ingest_operant_j_receipt(receipt, name=other)
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value", "message"),
+    [
+        ("runtime", "env_digest", "sha256:" + sha256_hex(b"other judge"), "env_digest"),
+        ("runtime", "env_digest", None, "env_digest"),
+        ("runtime", "env_digest", {"sha256": sha256_hex(b"judge-subject")}, "env_digest"),
+        ("runtime", "runner", "operant-j/ollama@v1", "runner"),
+        ("check", "version", "another-probe", "check.version"),
+        ("check", "config_ref", {"sha256": sha256_hex(b"another docket")}, "check.config_ref"),
+        ("check", "config_ref", None, "check.config_ref"),
+    ],
+)
+def test_rows_of_another_run_are_refused(tmp_path, section, field, value, message):
+    """The subject alone can be copied; the rest of the row must fit it as well."""
+    first, second = _vcr_record("case-one", "pass"), _vcr_record("case-two", "pass")
+    second["predicate"][section][field] = value
+    for records in ([first, second], [second, first]):
+        with pytest.raises(VCRError, match=message):
+            ingest_operant_j_receipt(_write_receipt(tmp_path / "vcr.jsonl", records))
+
+
+def test_a_receipt_must_say_which_docket_it_used(tmp_path):
+    rec = _vcr_record("case-one", "pass")
+    del rec["predicate"]["check"]["config_ref"]
+    with pytest.raises(VCRError, match="config_ref"):
+        ingest_operant_j_receipt(_write_receipt(tmp_path / "vcr.jsonl", [rec]))

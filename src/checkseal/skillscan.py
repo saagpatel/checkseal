@@ -66,8 +66,8 @@ def parse_report(report_bytes: bytes) -> dict[str, Any]:
     assert isinstance(d, dict)
     schema = _str(d.get("schema"), "report.schema")
     _require(schema == REPORT_SCHEMA, f"report.schema: expected {REPORT_SCHEMA!r}, got {schema!r}")
-    _str(d.get("scanner"), "report.scanner")
-    _str(d.get("scanner_version"), "report.scanner_version")
+    for field in ("scanner", "scanner_version"):
+        _require(_filled(d.get(field)), f"report.{field}: must be a non-empty string")
     _str(d.get("ran_at"), "report.ran_at")
     _require(isinstance(d.get("subject"), dict), "report.subject: must be an object")
     ruleset = d.get("ruleset")
@@ -88,8 +88,17 @@ def parse_report(report_bytes: bytes) -> dict[str, Any]:
             result in _RESULTS,
             f"report check.result: {result!r} not in pass/fail/error (skip and n/a are not emittable)",
         )
+        rules = c.get("rule_ids")
+        _require(
+            isinstance(rules, list) and len(rules) > 0 and all(_filled(r) for r in rules),
+            f"report check {cid!r}: rule_ids must name the rules that ran",
+        )
         _require_consistent_findings(c, result)
     return cast(dict[str, Any], d)
+
+
+def _filled(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _require_consistent_findings(check: dict[str, Any], result: str) -> None:
@@ -100,13 +109,24 @@ def _require_consistent_findings(check: dict[str, Any], result: str) -> None:
         isinstance(findings, int) and not isinstance(findings, bool) and findings >= 0,
         f"{ctx}: findings must be a non-negative integer",
     )
-    # On an error `detail` holds the reason, so only a pass must have none.
+    detail = check.get("detail", [])
     if result == "pass":
-        _require(
-            findings == 0 and not check.get("detail"), f"{ctx}: result 'pass' contradicts its own findings"
-        )
-    if result == "fail":
+        _require(findings == 0 and detail == [], f"{ctx}: result 'pass' contradicts its own findings")
+    elif result == "fail":
         _require(findings != 0, f"{ctx}: result 'fail' contradicts its own findings (none)")
+        _require(
+            isinstance(detail, list)
+            and len(detail) > 0
+            and all(
+                isinstance(f, dict) and _filled(f.get("rule_id")) and _filled(f.get("path")) for f in detail
+            ),
+            f"{ctx}: a 'fail' needs its findings in detail, each with rule_id and path",
+        )
+    else:
+        _require(
+            _filled(detail) or (isinstance(detail, list) and len(detail) > 0),
+            f"{ctx}: an 'error' needs its reason in detail",
+        )
 
 
 def derive_subject(report: dict[str, Any], bundle_path: str | Path) -> tuple[Subject, bytes | None]:

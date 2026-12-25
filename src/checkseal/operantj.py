@@ -14,7 +14,7 @@ digest at grade B (the judge's output is an immutable transcript, not re-executa
 The adapter REFUSES any receipt that says otherwise: an ``enforced``/``advisory``
 record, an ``enforced_proof`` pointer, another evidence kind or grade, or a check made by a
 human or a guard is the wrong lane and must not ride out under a judge-run seal. A receipt
-covers one judge and each check once. A sealed judge sitting is therefore tamper-evident and
+covers one judge in one run, and each check once. A sealed judge sitting is therefore tamper-evident and
 attributable without re-running it, while claiming exactly the enforcement it has -- none.
 """
 
@@ -187,6 +187,31 @@ def _receipt_judge(records: list[dict[str, Any]], receipt_path: str | Path) -> d
     return judge
 
 
+def _require_one_run(
+    records: list[dict[str, Any]], entries: list[CheckEntry], judge: dict[str, Any], receipt_path: str | Path
+) -> None:
+    """Refuse rows of another run that only carry this judge's subject.
+
+    OPERANT-J writes the judge's digest into every row a second time, as env_digest.
+    """
+    digest = _digest_of(judge.get("digest"), "subject.digest")
+    first = entries[0].check
+    if first.config_ref is None:
+        raise VCRError(f"{receipt_path} does not say which docket it used: check.config_ref is missing")
+    for record, entry in zip(records, entries, strict=True):
+        ctx = f"{receipt_path}: check {entry.check.id!r}"
+        runtime = record["predicate"]["runtime"]
+        if _bare_hex(runtime.get("env_digest"), f"{ctx}: runtime.env_digest") != digest:
+            raise VCRError(f"{ctx}: runtime.env_digest is not the digest of the judge in subject")
+        for field, value, expected in (
+            ("runtime.runner", runtime["runner"], records[0]["predicate"]["runtime"]["runner"]),
+            ("check.version", entry.check.version, first.version),
+            ("check.config_ref", entry.check.config_ref, first.config_ref),
+        ):
+            if value != expected:
+                raise VCRError(f"{ctx}: {field} is {value!r}, but {expected!r} in the first row")
+
+
 def read_receipt(receipt_path: str | Path) -> list[dict[str, Any]]:
     """Parse a JSONL OPERANT-J receipt into its records; refuse an empty or malformed one.
 
@@ -231,8 +256,8 @@ def ingest_operant_j_receipt(
     The subject is the receipt file itself, so a seal over it binds these exact results:
     altering the receipt breaks the subject digest at verify time. ``name`` defaults to
     the judge identity recorded in the receipt. It may only differ, and must be given, when
-    that has no usable name. Raises VCRError when the records are not all about one judge
-    or repeat a check id.
+    that has no usable name. Raises VCRError when the records are not all about one judge,
+    do not all come from one run (runner, check version, config_ref), or repeat a check id.
     """
     # One read for both, so the digest always belongs to the results that are sealed,
     # even when something writes to the file meanwhile.
@@ -240,6 +265,7 @@ def ingest_operant_j_receipt(
     records = _parse_receipt(raw, receipt_path)
     judge = _receipt_judge(records, receipt_path)
     entries = [entry_from_vcr_v01(r, runner=runner) for r in records]
+    _require_one_run(records, entries, judge, receipt_path)
     seen: set[str] = set()
     for entry in entries:
         if entry.check.id in seen:

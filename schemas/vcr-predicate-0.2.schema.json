@@ -85,7 +85,10 @@
       "required": ["ran_at", "runner"],
       "additionalProperties": false,
       "properties": {
-        "ran_at": { "type": "string" },
+        "ran_at": {
+          "description": "When the check ran, by the producer's word. CheckSeal seals only an ISO 8601 date and time with a time zone; a verifier accepts any text.",
+          "type": "string"
+        },
         "runner": { "enum": ["fleet", "ci", "human"] },
         "duration_ms": { "type": "integer", "minimum": 0 },
         "env_digest": { "$ref": "#/$defs/sha256" }

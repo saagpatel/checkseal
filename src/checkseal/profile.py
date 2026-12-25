@@ -7,8 +7,25 @@ that over-claims. The verifier re-checks the tier-dependent ones (see verifier).
 
 from __future__ import annotations
 
-from .model import Authority, Enforced, Grade, Predicate, VCRError
+from .model import Authority, CheckEntry, Enforced, Grade, Predicate, Subject, SubjectKind, VCRError
 from .trust import check_invariant_e1, check_reviewer_grade
+
+
+def check_config_is_subject(subject: Subject, entry: CheckEntry) -> None:
+    """An enforced check on a harness config is about that very config. Raises VCRError.
+
+    The proof is tied to ``config_ref``. If that were another config, the proof of one
+    file would pass as the proof of any other.
+    """
+    if (
+        subject.kind == SubjectKind.HARNESS_CONFIG
+        and entry.verdict.enforced == Enforced.ENFORCED
+        and entry.check.config_ref != subject.digest
+    ):
+        raise VCRError(
+            f"check {entry.check.id!r} is enforced for a harness config, but its config_ref "
+            f"({entry.check.config_ref}) is not the subject's digest ({subject.digest})"
+        )
 
 
 def validate_n1_profile(predicate: Predicate, *, public: bool) -> None:
@@ -18,6 +35,7 @@ def validate_n1_profile(predicate: Predicate, *, public: bool) -> None:
       * E1 per check (enforced needs reproducible evidence).
       * evidence.grade in {A, B}; C only when the asserting authority is operator.
       * evidence of kind ``reviewer-id`` is always grade C.
+      * an ``enforced`` check of a harness config names that config (config_ref == subject).
       * a public seal may not carry an ``enforced`` verdict without an
         ``enforced_proof`` pointer (do not publicly claim a gate you cannot point
         at). Advisory/observed need no proof.
@@ -30,6 +48,7 @@ def validate_n1_profile(predicate: Predicate, *, public: bool) -> None:
         cid = entry.check.id
         check_invariant_e1(entry)
         check_reviewer_grade(entry)
+        check_config_is_subject(predicate.subject, entry)
 
         if entry.evidence.grade == Grade.C and entry.provenance.authority != Authority.OPERATOR:
             raise VCRError(

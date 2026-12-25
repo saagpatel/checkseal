@@ -62,7 +62,7 @@ def entry(
         check=Check(id=CLASS_ID, kind=CheckKind.GUARD, version="1", config_ref=config_ref),
         verdict=Verdict(result=result, enforced=enforced, enforced_proof=proof),
         evidence=Evidence(kind=EvidenceKind.EXIT_CODE, grade=grade, digest=sha256_hex(b"e")),
-        runtime=Runtime(ran_at="t", runner=Runner.CI),
+        runtime=Runtime(ran_at="2026-01-01T00:00:00Z", runner=Runner.CI),
         provenance=Provenance(authority=authority),
     )
 

@@ -91,4 +91,5 @@ For a self-contained offline check without the original key, use the
 synthetic CLI test in [Development verification](../README.md#development-verification).
 `examples/seal_harness_config.py` can create a new demonstration seal with your
 own local key; direct its store/seal outputs to a temporary directory and keep
-the vendored receipt intact.
+the vendored receipt intact. With `--runner` you say where HarnessBench ran, not where
+you sign. The vendored seal is older and says `ci`, although that run was made outside CI.
