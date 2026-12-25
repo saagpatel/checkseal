@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import checkseal.__main__
 from checkseal.__main__ import _build_reexecutor as build
 from conftest import make_entry
 
@@ -86,3 +87,27 @@ def test_signal_handling_is_left_as_it_was():
             assert signal.getsignal(signal.SIGTERM) is setting
     finally:
         signal.signal(signal.SIGTERM, old)
+
+
+@pytest.mark.parametrize("groups", [True, False])
+@pytest.mark.parametrize("code", [0, 3, "too long"])
+def test_a_program_that_still_holds_the_output_delays_nothing(tmp_path, monkeypatch, groups, code):
+    if not groups:  # as on Windows, where the program below also outlives the check
+        monkeypatch.delattr(os, "killpg", raising=False)
+    monkeypatch.setattr(checkseal.__main__, "REEXEC_TIMEOUT_SECONDS", 1 if code == "too long" else 30)
+    script = tmp_path / "gate.sh"
+    end = "wait" if code == "too long" else f"exit {code}"
+    script.write_text(
+        f"sleep 6 &\ni=0; while [ $i -lt 3000 ]; do echo filler >&2; i=$((i+1)); done\n"
+        f"echo the reason >&2\n{end}\n"
+    )
+    confirm = build(f"sh '{script}'")
+    started = time.monotonic()
+    if code == 0:
+        assert confirm(make_entry()) is True
+    else:
+        kind = TimeoutError if code == "too long" else RuntimeError
+        with pytest.raises(kind, match="the reason") as caught:
+            confirm(make_entry())
+        assert len(str(caught.value)) < 1100  # the end of the output, not all of it
+    assert time.monotonic() - started < 4
