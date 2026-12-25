@@ -674,3 +674,50 @@ def test_a_folder_lock_that_fails_stops_before_anything_is_stored(tmp_path, monk
         entered.append(True)
     assert bool(entered) is no_locks_here
     assert {content for _name, content in _held(tmp_path)} == {b"A" if no_locks_here else b"old"}
+
+
+@pytest.mark.skipif(checkseal.files.fcntl is None, reason="needs file locks")
+def test_a_folder_lock_ends_with_its_run_even_if_another_process_has_the_descriptor(tmp_path, monkeypatch):
+    real, copies = checkseal.files._lock, []  # noqa: SLF001
+    monkeypatch.setattr(
+        checkseal.files, "_lock", lambda fd, *a, **k: copies.append(os.dup(fd)) or real(fd, *a, **k)
+    )
+    monkeypatch.setattr(checkseal.files, "_WAIT", 0)
+    for _run_number in range(2):  # a copy is what a fork in another thread leaves
+        with checkseal.files._folders_locked([str(tmp_path)]) as locked:  # noqa: SLF001
+            assert locked
+    _ = [os.close(fd) for fd in copies]
+
+
+def test_a_first_output_that_never_took_its_name_is_not_called_changed(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(os, "replace", _fail)
+    with pytest.raises(OSError):
+        checkseal.files.write_atomic(str(tmp_path / "out"), b"new")
+    assert list(tmp_path.iterdir()) == []
+    assert "may not be as it was" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("locks", "at_place", "restored"),
+    [(True, "ours", True), (False, "ours", False), (True, "unreadable", False), (True, "gone", False)],
+)
+def test_the_old_file_is_put_back_or_kept_and_named(tmp_path, monkeypatch, capsys, locks, at_place, restored):
+    """On a disk whose file numbers change, so that only the content can tell whose file it is."""
+    new, manifest = _pair(tmp_path, "A"), tmp_path / "one/manifest"
+    if not locks:
+        monkeypatch.setattr(checkseal.files, "fcntl", None)
+    monkeypatch.setattr(os.path, "samestat", lambda *_stats: False)
+    if at_place == "unreadable":
+        monkeypatch.setattr(Path, "read_bytes", _fail)
+    _after_replace(monkeypatch, 1, manifest.unlink if at_place == "gone" else lambda: None, fails=True)
+    with pytest.raises(OSError, match="no space"):
+        _run(new)
+    monkeypatch.undo()
+    held, said = dict(_held(tmp_path)), capsys.readouterr().err
+    assert held.pop("seal") == b"old"
+    if restored:
+        assert held == {"manifest": b"old"} and not said
+    else:
+        held.pop("manifest", None)
+        [(kept, content)] = held.items()
+        assert content == b"old" and kept in said

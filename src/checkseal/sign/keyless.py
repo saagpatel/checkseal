@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..digest import canonical_bytes
-from ..model import VCRError
+from ..model import NotSigned, VCRError
 from .base import Identity, SigningTier
 
 _SIGSTORE_HINT = "T2 keyless signing needs 'sigstore' (install checkseal[keyless])"
@@ -56,9 +56,12 @@ def sign_statement_keyless(statement: dict[str, Any] | bytes, *, identity_token:
     covers the same bytes a T1 ``.intoto.jsonl`` would. The bundle also carries
     the Fulcio cert and the Rekor inclusion proof as verification material.
     """
-    if isinstance(identity_token, str):
-        _require_text("identity token", identity_token)
-    _import_sigstore()
+    try:
+        if isinstance(identity_token, str):
+            _require_text("identity token", identity_token)
+        _import_sigstore()
+    except VCRError as exc:
+        raise NotSigned(str(exc)) from exc
     from sigstore.dsse import Statement
     from sigstore.errors import Error as SigstoreError
     from sigstore.oidc import IdentityToken, detect_credential
@@ -67,7 +70,7 @@ def sign_statement_keyless(statement: dict[str, Any] | bytes, *, identity_token:
     try:
         raw_token = detect_credential() if identity_token is None else identity_token
         if raw_token is None:  # pragma: no cover - CI/OIDC only
-            raise VCRError("no ambient OIDC credential; pass identity_token or run in an OIDC context")
+            raise NotSigned("no ambient OIDC credential; pass identity_token or run in an OIDC context")
         token = raw_token if isinstance(raw_token, IdentityToken) else IdentityToken(raw_token)
 
         # sigstore 4.x: SigningContext.production() was removed in favour of an

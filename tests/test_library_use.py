@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import warnings
 from dataclasses import replace
-from enum import StrEnum
+from enum import Enum, StrEnum
 from types import SimpleNamespace
 
 import pytest
@@ -22,7 +23,7 @@ from checkseal.sign.local import (
     write_private_pem,
     write_public_pem,
 )
-from checkseal.store import CheckResult, JsonlSealStore
+from checkseal.store import CheckResult, JsonlSealStore, SealStore
 from checkseal.verify import load_envelope, verify_keyless_seal, verify_local_seal
 from conftest import make_entry, make_subject, write_hb_report
 
@@ -40,17 +41,23 @@ def _seal(tmp_path, signer, predicate=None):
     return path
 
 
-@pytest.mark.parametrize("stored", [SubjectKind.ARTIFACT, "artifact"])
-@pytest.mark.parametrize("asked", [SubjectKind.ARTIFACT, "artifact"])
-@pytest.mark.parametrize("plain", [False, True])
-def test_an_enum_and_its_text_mean_the_same(tmp_path, local_signer, stored, asked, plain):
+def _own(value: str) -> Enum:
+    """A member of the caller's own enum; str() of it is not its value."""
+    return Enum("Own", {"MEMBER": value}, type=str)["MEMBER"]
+
+
+@pytest.mark.parametrize("stored", [SubjectKind.ARTIFACT, "artifact", _own("artifact")])
+@pytest.mark.parametrize("asked", [SubjectKind.ARTIFACT, "artifact", _own("artifact")])
+@pytest.mark.parametrize("spell", [None, str, _own])
+def test_an_enum_and_its_text_mean_the_same(tmp_path, local_signer, stored, asked, spell):
     entry = _entry()
-    for part, value in vars(entry).items() if plain else ():
-        words = {name: item.value for name, item in vars(value).items() if isinstance(item, StrEnum)}
+    for part, value in vars(entry).items() if spell else ():
+        words = {name: spell(item.value) for name, item in vars(value).items() if isinstance(item, StrEnum)}
         entry = replace(entry, **{part: replace(value, **words)})
     store = JsonlSealStore(str(tmp_path / "t0"))
-    store.append(CheckResult(replace(make_subject(b"body"), kind=stored), entry))
-    predicate = assemble(store, replace(make_subject(b"body"), kind=asked))
+    subject = replace(make_subject(b"body"), media_type=_own("text/plain"))
+    store.append(CheckResult(replace(subject, kind=stored), entry))
+    predicate = assemble(store, replace(subject, kind=asked))
     for each in (predicate, replace(predicate, checks=[entry])):
         seal = _seal(tmp_path, local_signer, each)
         assert verify_local_seal(str(seal), local_signer.verifier(), subject_bytes=b"body").ok
@@ -68,6 +75,7 @@ def test_paths_may_be_path_objects(tmp_path, local_signer):
     seal = _seal(
         tmp_path, load_private_signer(key), assemble(JsonlSealStore(tmp_path / "t0"), make_subject(b"body"))
     )
+    assert len(JsonlSealStore(os.fsencode(tmp_path / "t0")).read()) == 1
     assert load_envelope(seal).payload
     assert verify_local_seal(seal, load_public_verifier(pub), subject_path=artifact).ok
     assert confined_report_loader(tmp_path)("a") == b"body"
@@ -82,6 +90,14 @@ def test_a_store_may_answer_with_a_generator_but_needs_read(tmp_path):
             assemble(own, subject)
         own.read = lambda m=make: m(inner.read())
         assert len(assemble(own, subject).checks) == 1
+
+
+@pytest.mark.parametrize("missing", ["read", "read_for_subject"])
+def test_a_store_derived_from_the_protocol_says_what_is_missing(missing):
+    methods = {"read": lambda _self: [], "read_for_subject": lambda _self, _digest: []}
+    del methods[missing]
+    with pytest.raises(VCRError, match=f"`{missing}`"):
+        assemble(type("Own", (SealStore,), methods)(), make_subject(b"body"))
 
 
 async def _later(*_args):
@@ -129,6 +145,8 @@ def test_only_true_confirms_a_re_execution(tmp_path, local_signer, answer):
             loader=lambda _uri: (tmp_path / "hb.json").read_bytes(),
         )
     assert report.ok is (answer is True)
+    if answer is False:
+        assert report.entries[0].reexecution == "FAILED"
 
 
 class _Changing(list):
@@ -160,7 +178,7 @@ def test_a_keyless_check_needs_an_identity_and_an_issuer(monkeypatch, name, empt
 
 
 @pytest.mark.parametrize("token", ["", " \n"])
-def test_an_empty_identity_token_is_refused(tmp_path, monkeypatch, token):
+def test_an_empty_identity_token_is_refused(tmp_path, monkeypatch, capsys, token):
     monkeypatch.setattr(keyless, "_import_sigstore", lambda: pytest.fail("asked Sigstore"))
     with pytest.raises(VCRError, match="token"):
         sign_keyless(Predicate(subject=make_subject(b"body"), checks=[_entry()]), identity_token=token)
@@ -169,3 +187,13 @@ def test_an_empty_identity_token_is_refused(tmp_path, monkeypatch, token):
     command = ["seal-keyless", "--store", str(tmp_path / "t0"), "--subject", str(tmp_path / "a"), "--name=n"]
     assert main([*command, f"--identity-token={token}", "--out", str(tmp_path / "out")]) == 2
     assert not (tmp_path / "out").exists()
+    assert "public log entry" not in capsys.readouterr().err  # nothing was sent
+
+
+@pytest.mark.parametrize("kind", [None, 5, True, ["artifact"]])
+def test_a_kind_that_is_no_text_is_refused_not_spelled_out(tmp_path, local_signer, kind):
+    subject = replace(make_subject(b"body"), kind=kind)
+    with pytest.raises(VCRError):
+        JsonlSealStore(tmp_path / "s").append(CheckResult(subject, _entry()))
+    with pytest.raises(VCRError):
+        sign_local(Predicate(subject=subject, checks=[_entry()]), local_signer)

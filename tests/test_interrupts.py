@@ -35,7 +35,7 @@ def _signalled(left: int, signals: list[int], log, job) -> bool:
         return os.waitpid(child, 0)[1] != 0
     try:
         signal.signal(signal.SIGINT, signal.default_int_handler)
-        sys.stderr = open(log, "w")  # noqa: SIM115
+        sys.stderr = open(log, "w", buffering=1)  # noqa: SIM115
         sys.settrace(trace)
         job()
     finally:
@@ -49,8 +49,9 @@ def test_a_signal_at_any_step_leaves_all_or_nothing(tmp_path, what, signals):
     one, two = str(folder / "one"), str(folder / "two")
 
     def sign():  # `two` is written meanwhile: nobody has to wait for a signature
+        sys.stderr.write("started\n")
         files.write_atomic(two, b"new")
-        return sys.stderr.write("made\n") and b"new"
+        return b"new"
 
     job, start = {
         "pair": (lambda: _run({one: b"new", two: b"new"}), {"one": b"old", "two": b"old"}),
@@ -65,13 +66,17 @@ def test_a_signal_at_any_step_leaves_all_or_nothing(tmp_path, what, signals):
         seen.add(done := left != start)
         if what == "keys" and done:
             assert local.load_public_verifier(two).verify(b"", local.load_private_signer(one).sign(b""))
-        elif what == "public seal":  # in its place, or in a file that is named, or printed
+        elif (
+            what == "public seal"
+        ):  # in its place, or in a file that is named, or printed, or said to be missing
             said = log.read_text()
             assert all(
                 c == b"new" and (n in ("one", "two") or f"is in {folder / n}\n" in said)
                 for n, c in left.items()
             )
-            assert left.keys() - {"two"} or "made\n" not in said or "\nnew\n" in said, step
+            assert (
+                left.keys() - {"two"} or "started\n" not in said or "\nnew\n" in said or "log entry" in said
+            )
         elif done:
             assert left == {"one": b"new", "two": b"new"}, step
         shutil.rmtree(folder)

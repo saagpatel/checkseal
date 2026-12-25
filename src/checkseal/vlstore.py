@@ -22,7 +22,7 @@ from typing import Any
 
 from .digest import StrPath
 from .json_utils import loads_unique_json
-from .model import Authority, CheckEntry, VCRError
+from .model import Authority, CheckEntry, VCRError, plain_text
 from .store import (
     CheckResult,
     SealStore,
@@ -51,8 +51,8 @@ def _load_vl() -> tuple[Any, Any]:
 class VerificationLedgerSealStore(SealStore):
     """A ``SealStore`` backed by a Verification Ledger database file."""
 
-    def __init__(self, db_path: StrPath) -> None:
-        self._db = os.fspath(db_path)
+    def __init__(self, db_path: StrPath | bytes) -> None:
+        self._db = os.fsdecode(db_path)
 
     def append(self, result: CheckResult, *, durable: bool = True) -> int:
         ledger_cls, trust_cls = _load_vl()
@@ -60,7 +60,7 @@ class VerificationLedgerSealStore(SealStore):
         with ledger_cls(self._db) as ledger:
             written = ledger.write(
                 payload,
-                source_trust=trust_cls(str(result.entry.provenance.authority)),
+                source_trust=trust_cls(plain_text(result.entry.provenance.authority)),
                 durable=durable,
             )
             return int(written.record_id)
