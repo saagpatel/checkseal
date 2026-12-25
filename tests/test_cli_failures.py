@@ -74,10 +74,8 @@ def _store_and_bad_scan(tmp_path, check_id):
     subject = make_subject(b"an unrelated artifact", name="unrelated")
     JsonlSealStore(str(store)).append(CheckResult(subject, make_entry(enforced=Enforced.OBSERVED)))
 
-    checks = [
-        {"id": "scan/injection-patterns", "result": "pass", "findings": 0, "detail": []},
-        {"id": check_id, "result": "pass", "findings": 0, "detail": []},
-    ]
+    passed = {"result": "pass", "findings": 0, "rule_ids": ["SKILL001"], "detail": []}
+    checks = [{"id": "scan/injection-patterns", **passed}, {"id": check_id, **passed}]
     report = tmp_path / "report.json"
     report.write_bytes(make_report(checks=checks))
     return artifact, store, report

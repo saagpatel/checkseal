@@ -14,11 +14,12 @@ from checkseal.profile_agent_tooling import (
     BUNDLE_MANIFEST_MEDIA_TYPE,
     validate_agent_tooling_profile,
 )
-from checkseal.skillscan import seed_from_report
+from checkseal.skillscan import parse_report, seed_from_report
 
 FIXTURE_BUNDLE = Path(__file__).parent / "fixtures" / "agent-tooling" / "skill-demo"
 
 RULESET_SHA = sha256_hex(b"ruleset")
+RULES = {"rule_ids": ["SKILL001"]}
 
 
 def make_report(**over) -> bytes:
@@ -36,8 +37,8 @@ def make_report(**over) -> bytes:
         },
         "ruleset": {"config_sha256": RULESET_SHA, "rules": ["SKILL001"]},
         "checks": [
-            {"id": "scan/injection-patterns", "result": "pass", "findings": 0, "detail": []},
-            {"id": "scan/dynamic-fetch-presence", "result": "pass", "findings": 0, "detail": []},
+            {"id": "scan/injection-patterns", "result": "pass", "findings": 0, **RULES, "detail": []},
+            {"id": "scan/dynamic-fetch-presence", "result": "pass", "findings": 0, **RULES, "detail": []},
         ],
     }
     base.update(over)
@@ -69,7 +70,7 @@ def test_report_with_wrong_digest_is_refused():
 
 def test_report_with_skip_result_is_rejected_at_parse():
     report = make_report(
-        checks=[{"id": "scan/injection-patterns", "result": "skip", "findings": 0, "detail": []}]
+        checks=[{"id": "scan/injection-patterns", "result": "skip", "findings": 0, **RULES, "detail": []}]
     )
     with pytest.raises(VCRError, match="skip"):
         seed_from_report(report, FIXTURE_BUNDLE)
@@ -77,7 +78,7 @@ def test_report_with_skip_result_is_rejected_at_parse():
 
 def test_runtime_namespace_in_report_is_rejected_by_profile():
     report = make_report(
-        checks=[{"id": "runtime/observed-egress", "result": "pass", "findings": 0, "detail": []}]
+        checks=[{"id": "runtime/observed-egress", "result": "pass", "findings": 0, **RULES, "detail": []}]
     )
     with pytest.raises(VCRError, match="reserved"):
         seed_from_report(report, FIXTURE_BUNDLE)
@@ -172,6 +173,7 @@ def _one_check(**fields: object) -> bytes:
         "id": "scan/injection-patterns",
         "result": "pass",
         "findings": 0,
+        **RULES,
         "detail": [],
     }
     check.update(fields)
@@ -222,8 +224,14 @@ def test_a_report_that_gives_a_result_twice_is_refused():
 
 
 def test_a_report_that_lists_a_check_twice_is_refused():
-    failed = {"id": "scan/injection-patterns", "result": "fail", "findings": 1, "detail": [A_FINDING]}
-    passed = {"id": "scan/injection-patterns", "result": "pass", "findings": 0, "detail": []}
+    failed = {
+        "id": "scan/injection-patterns",
+        "result": "fail",
+        "findings": 1,
+        **RULES,
+        "detail": [A_FINDING],
+    }
+    passed = {"id": "scan/injection-patterns", "result": "pass", "findings": 0, **RULES, "detail": []}
     for checks in ([failed, passed], [passed, failed], [passed, passed]):
         with pytest.raises(VCRError, match="scan/injection-patterns.*more than once"):
             seed_from_report(make_report(checks=checks), FIXTURE_BUNDLE)
@@ -284,3 +292,40 @@ def test_cli_refuses_compiled_python_in_one_line_and_leaves_nothing(tmp_path, ca
     (line,) = capsys.readouterr().err.splitlines()
     assert "scripts/__pycache__" in line and "delete that folder and scan again" in line
     assert not list(out.iterdir())
+
+
+@pytest.mark.parametrize("field", ["scanner", "scanner_version"])
+@pytest.mark.parametrize("value", ["", " \n"])
+def test_a_report_must_name_its_scanner_and_version(field, value):
+    with pytest.raises(VCRError, match=f"report.{field}"):
+        seed_from_report(make_report(**{field: value}), FIXTURE_BUNDLE)
+
+
+@pytest.mark.parametrize("result", ["pass", "fail", "error"])
+@pytest.mark.parametrize("rule_ids", [ABSENT, None, [], "SKILL001", [""], [" "], [1], ["SKILL001", None]])
+def test_a_check_must_list_the_rules_it_ran(result, rule_ids):
+    fields = {} if result == "pass" else {"findings": 1, "detail": [A_FINDING]}
+    with pytest.raises(VCRError, match="rule_ids"):
+        seed_from_report(_one_check(result=result, rule_ids=rule_ids, **fields), FIXTURE_BUNDLE)
+
+
+NO_FINDINGS = [ABSENT, None, [], "found", ["found"], [{}], [{**A_FINDING, "path": ""}]]
+BAD_DETAIL = [("fail", d) for d in NO_FINDINGS] + [("error", d) for d in (ABSENT, None, [], " ", 1)]
+
+
+@pytest.mark.parametrize(("result", "detail"), BAD_DETAIL + [("pass", d) for d in (None, "", "found", 0)])
+def test_detail_must_fit_the_result(result, detail):
+    findings = 1 if result == "fail" else 0
+    with pytest.raises(VCRError, match="detail|contradicts"):
+        seed_from_report(_one_check(result=result, findings=findings, detail=detail), FIXTURE_BUNDLE)
+
+
+def test_an_error_may_give_its_reason_as_text():
+    seed_from_report(_one_check(result="error", detail="timed out"), FIXTURE_BUNDLE)
+
+
+def test_the_vendored_report_and_the_documented_one_are_accepted():
+    root = Path(__file__).parent.parent
+    parse_report((root / "examples/artifacts/anthropic-skills-pdf.skillscan.v1.json").read_bytes())
+    documented = (root / "docs/skillscan-report-v1.md").read_text(encoding="utf-8").split("```")[1]
+    parse_report(documented.removeprefix("json").replace("<64-hex sha256>", RULESET_SHA).encode())
