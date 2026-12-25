@@ -10,8 +10,9 @@ layer, so this interface is deliberately shaped to be satisfiable by a VL
     source_trust  = provenance.authority (operator | agent | ingested)
     durable       = keep past retention pruning
 
-The store's ``source_trust`` and the payload's own claim can differ, because a ledger may
-lower the trust of what is written to it. The lower of the two goes into a seal.
+In a ledger the ``source_trust`` and the payload's own claim can differ, because it may lower
+the trust of what is written to it. Then the lower of the two goes into a seal. The JSONL
+store never lowers anything, so there a difference is refused.
 
 A JSONL store ships here; a VL-backed store is an optional extra post-skeleton,
 where VL's retention (VL-4) and provenance typing (VL-1) earn their place for a
@@ -26,7 +27,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from .digest import canonical_bytes
 from .json_utils import loads_unique_json
-from .model import Authority, CheckEntry, Subject, _require
+from .model import Authority, CheckEntry, Subject, VCRError, _require
 
 
 @dataclass(frozen=True)
@@ -88,7 +89,8 @@ class SealStore(Protocol):
     def append(self, result: CheckResult, *, durable: bool = True) -> int: ...
     def read(self) -> list[T0Record]: ...
     def read_for_subject(self, subject_digest: str) -> list[CheckEntry]:
-        """The entries to seal, each passed through ``effective_entry``."""
+        """The entries to seal. None may claim more trust than the store recorded for it:
+        lower it with ``effective_entry``, or refuse."""
         ...
 
 
@@ -139,8 +141,16 @@ class JsonlSealStore(SealStore):
         out: list[CheckEntry] = []
         for row in self.read():
             res = row.result()  # parse each row once
-            if res.subject.digest == subject_digest:
-                out.append(effective_entry(res.entry, row.source_trust))
+            if res.subject.digest != subject_digest:
+                continue
+            # This store writes both from the same value, so a difference means an edited file.
+            claimed = res.entry.provenance.authority
+            if row.source_trust is not claimed:
+                raise VCRError(
+                    f"store record {row.id} is marked {row.source_trust.value!r}, "
+                    f"but its result claims {claimed.value!r}"
+                )
+            out.append(res.entry)
         return out
 
     def _next_id(self) -> int:

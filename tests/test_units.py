@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from checkseal.digest import canonical_bytes, digest_of
@@ -12,9 +14,11 @@ from checkseal.model import (
     Grade,
     Predicate,
     Result,
+    Subject,
     VCRError,
 )
 from checkseal.profile import validate_n1_profile
+from checkseal.seal import assemble
 from checkseal.statement import build_statement, parse_statement, statement_bytes
 from checkseal.store import CheckResult, JsonlSealStore
 from checkseal.trust import check_invariant_e1, render_trust_floor, trust_floor
@@ -116,7 +120,7 @@ def test_profile_grade_c_needs_operator():
         validate_n1_profile(pred, public=False)
 
 
-def test_a_jsonl_row_with_lower_trust_than_its_payload_uses_the_lower_one(tmp_path):
+def test_a_jsonl_row_whose_trust_differs_from_its_payload_is_refused(tmp_path):
     import json
 
     path = tmp_path / "t0.jsonl"
@@ -128,8 +132,9 @@ def test_a_jsonl_row_with_lower_trust_than_its_payload_uses_the_lower_one(tmp_pa
     row = json.loads(path.read_text())
     row["source_trust"] = "agent"
     path.write_text(json.dumps(row) + "\n")
-    assert store.read_for_subject(subject.digest)[0].provenance.authority is Authority.AGENT
-    assert store.read()[0].result().entry.provenance.authority is Authority.OPERATOR
+    with pytest.raises(VCRError, match="record 1.*agent.*operator"):
+        store.read_for_subject(subject.digest)
+    assert store.read()[0].source_trust is Authority.AGENT  # still there for audit
 
 
 def test_a_stored_row_with_a_repeated_member_is_refused(tmp_path):
