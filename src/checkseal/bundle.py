@@ -28,9 +28,10 @@ bundle that needs a link must ship real files.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import stat
 import unicodedata
-from collections.abc import Iterator
 from pathlib import Path
 
 from .digest import canonical_bytes, sha256_file, sha256_hex
@@ -41,22 +42,36 @@ from .model import VCRError
 _EXCLUDE_NAMES = {".DS_Store"}
 _EXCLUDE_DIRS = {".git", "__pycache__"}
 
+# Never follow a link that took a file's place, nor wait for a pipe that did.
+_OPEN_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+)
 
-def _content_files(base: Path) -> Iterator[Path]:
-    """Every regular file that belongs to the identity.
+_State = tuple[int, int, int, int, int]
+
+
+def _state(st: os.stat_result) -> _State:
+    """What tells one version of a file from another without reading it."""
+    return stat.S_IFMT(st.st_mode), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _content_files(base: Path) -> dict[Path, _State]:
+    """Every regular file that belongs to the identity, with its state.
 
     Written out rather than using ``Path.rglob``, which skips a directory it cannot read
     without a word. Anything that cannot be looked at raises VCRError here.
     """
+    files: dict[Path, _State] = {}
     pending = [base]
     while pending:
         directory = pending.pop()
         try:
-            found = [(path, path.lstat().st_mode) for path in sorted(directory.iterdir())]
+            found = [(path, path.lstat()) for path in sorted(directory.iterdir())]
         except OSError as exc:
             rel = directory.relative_to(base).as_posix()
             raise VCRError(f"bundle directory {rel} could not be read: {exc}") from exc
-        for path, mode in found:
+        for path, st in found:
+            mode = st.st_mode
             rel = path.relative_to(base).as_posix()
             if stat.S_ISLNK(mode):
                 raise VCRError(
@@ -70,7 +85,18 @@ def _content_files(base: Path) -> Iterator[Path]:
             elif not stat.S_ISREG(mode):
                 raise VCRError(f"bundle entry {rel} is neither a file nor a directory; refusing to skip it")
             elif path.name not in _EXCLUDE_NAMES:
-                yield path
+                files[path] = _state(st)
+    return files
+
+
+def _file_sha256(path: Path, listed: _State) -> str:
+    """Hash the file that was listed. Raises OSError when it cannot be opened as such."""
+    with open(os.open(path, _OPEN_FLAGS), "rb") as fh:
+        # Windows can describe one file differently by name and by handle, so there only the
+        # second listing in canonical_manifest looks for changes.
+        if hasattr(os, "O_NOFOLLOW") and _state(os.fstat(fh.fileno())) != listed:
+            raise OSError("it changed while the manifest was being made")
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def canonical_manifest(root: str | Path) -> tuple[bytes, str]:
@@ -82,22 +108,33 @@ def canonical_manifest(root: str | Path) -> tuple[bytes, str]:
     so the digest is reproducible from the tree alone, independent of machine
     paths. Any symlink in the tree raises VCRError (see module doc), and so does
     anything that cannot be read: a partial manifest would be a wrong identity.
+
+    The tree is listed again at the end, and a difference raises VCRError too. That finds
+    files added, removed, replaced or written to meanwhile, as far as size, modification time
+    and file number show it. It is no lock: keep others from writing to the tree.
     """
     base = Path(root).resolve()
     if not base.is_dir():
         raise VCRError(f"bundle root is not a directory: {base}")
     manifest: dict[str, str] = {}
-    for path in _content_files(base):
+    files = _content_files(base)
+    for path, listed in files.items():
         rel = path.relative_to(base).as_posix()
         key = unicodedata.normalize("NFC", rel)
+        try:
+            key.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise VCRError(f"bundle file name {rel!r} is not valid Unicode; rename the file") from exc
         if key in manifest:
             raise VCRError(
                 f"bundle has two files whose paths NFC-normalize to {key!r}; refusing an ambiguous identity"
             )
         try:
-            manifest[key] = sha256_file(str(path))
+            manifest[key] = _file_sha256(path, listed)
         except OSError as exc:
             raise VCRError(f"bundle file {rel} could not be read: {exc}") from exc
+    if _content_files(base) != files:
+        raise VCRError(f"bundle at {base} changed while its manifest was being made; try again")
     if not manifest:
         raise VCRError(f"bundle at {base} has no content files; refusing an empty identity")
     raw = canonical_bytes(manifest)

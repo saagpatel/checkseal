@@ -67,7 +67,10 @@ Manifest paths are **NFC-normalized**, so the digest does not depend on the prod
 filesystem normalization (APFS vs HFS+/archive round-trips); two files whose paths normalize to
 the same key are refused as an ambiguous identity. **What cannot be read is refused**: a file or
 directory that cannot be opened, and anything that is neither a file nor a directory, such as a
-named pipe. Only the excluded noise may be unreadable, and only real directories named `.git` or
+named pipe. **A change that shows is refused**: the folder is listed again at the end, and a file that
+was added, removed, replaced or written to meanwhile stops the manifest. Only size, modification time
+and file number are compared, so this is no protection against someone who can write to the folder and
+hides it. Only the excluded noise may be unreadable, and only real directories named `.git` or
 `__pycache__` count as noise; a file or symlink with that name does not.
 
 The manifest JSON is itself the publishable evidence artifact: per-file inspectable, and anyone who
