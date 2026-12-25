@@ -62,7 +62,8 @@ refusal, not a wrong seal.
   moves whenever any rule changes. This becomes the seal's `check.config_ref`: the verdict is
   pinned to the exact ruleset that produced it.
 - `check.id`: the profile's `scan/` vocabulary. A check that did not run is **absent** from
-  `checks` (never emitted as skip/n-a).
+  `checks` (never emitted as skip/n-a). Each id appears once: put all findings of a check in one
+  entry. The sealer refuses a report that lists an id twice, even with the same result.
 - `check.result`: `pass` (ran, zero findings), `fail` (ran, findings > 0), `error` (the scanner
   itself failed on this check; `detail` carries the reason). Nothing else.
 - `check.findings`: a whole number, 0 or more, always present. The sealer refuses the whole report

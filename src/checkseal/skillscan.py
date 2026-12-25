@@ -77,9 +77,12 @@ def parse_report(report_bytes: bytes) -> dict[str, Any]:
     checks = d.get("checks")
     _require(isinstance(checks, list) and len(checks) >= 1, "report.checks: non-empty list")
     assert isinstance(checks, list)
+    seen: set[str] = set()
     for c in checks:
         _require(isinstance(c, dict), "report check: must be an object")
-        _str(c.get("id"), "report check.id")
+        cid = _str(c.get("id"), "report check.id")
+        _require(cid not in seen, f"report check {cid!r} is listed more than once")
+        seen.add(cid)
         result = _str(c.get("result"), "report check.result")
         _require(
             result in _RESULTS,

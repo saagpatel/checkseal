@@ -219,3 +219,11 @@ def test_a_report_that_gives_a_result_twice_is_refused():
     raw = _one_check().replace(b'"result": "pass"', b'"result": "fail", "result": "pass"')
     with pytest.raises(VCRError, match="duplicate"):
         seed_from_report(raw, FIXTURE_BUNDLE)
+
+
+def test_a_report_that_lists_a_check_twice_is_refused():
+    failed = {"id": "scan/injection-patterns", "result": "fail", "findings": 1, "detail": [A_FINDING]}
+    passed = {"id": "scan/injection-patterns", "result": "pass", "findings": 0, "detail": []}
+    for checks in ([failed, passed], [passed, failed], [passed, passed]):
+        with pytest.raises(VCRError, match="scan/injection-patterns.*more than once"):
+            seed_from_report(make_report(checks=checks), FIXTURE_BUNDLE)
