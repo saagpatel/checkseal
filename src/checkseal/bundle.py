@@ -83,9 +83,9 @@ def _content_files(base: Path) -> dict[Path, _State]:
         for path, st in found:
             mode = st.st_mode
             rel = path.relative_to(base).as_posix()
-            if stat.S_ISLNK(mode):
+            if stat.S_ISLNK(mode) or os.path.isjunction(path):  # a junction is the Windows folder link
                 raise VCRError(
-                    f"bundle contains a symlink ({rel}); symlinks are refused — "
+                    f"bundle contains a symlink or junction ({rel}); links are refused — "
                     "identity must cover exactly the tree's own bytes, and a symlinked "
                     "directory would hide reachable content from the manifest"
                 )

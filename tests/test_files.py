@@ -348,7 +348,7 @@ def test_a_second_writer_waits_and_keeps_its_row(tmp_path, monkeypatch, existed)
     store = tmp_path / "store"
     if existed:
         store.write_bytes(b"old\n")
-    other = threading.Thread(target=append_whole, args=(str(store), lambda: ROW))
+    other = threading.Thread(target=append_whole, args=(str(store), lambda _: ROW))
 
     def start_other():
         other.start()
@@ -357,7 +357,7 @@ def test_a_second_writer_waits_and_keeps_its_row(tmp_path, monkeypatch, existed)
 
     monkeypatch.setattr(checkseal.files, "_write", _half_then(start_other))
     with pytest.raises(OSError, match="no space"):
-        append_whole(str(store), lambda: b"A one\nA two\n")
+        append_whole(str(store), lambda _: b"A one\nA two\n")
     other.join(10)
     assert store.read_bytes() == (b"old\n" if existed else b"") + ROW
 
@@ -392,7 +392,7 @@ def test_without_a_lock_nothing_is_cut_off_and_the_line_is_named(tmp_path, monke
     monkeypatch.setattr(checkseal.files, "_write", write)
     line = 4 if other == "before" else 3
     with pytest.raises(OSError, match=f"line {line} may be incomplete.*no space"):
-        append_whole(str(store), lambda: b"A one\nA two\n")
+        append_whole(str(store), lambda _: b"A one\nA two\n")
     rest = {"before": ROW + b"A one\nA t", "between": b"A one\nA t" + ROW}
     assert store.read_bytes() == b"old\n" + rest.get(other, b"A one\nA t")
 
@@ -411,14 +411,14 @@ def test_a_second_run_does_not_store_the_same_rows_again(tmp_path, capsys):
 def test_two_commands_at_once_number_and_compare_rows_one_after_the_other(tmp_path, monkeypatch):
     store = JsonlSealStore(str(tmp_path / "store"))
     results = [CheckResult(make_subject(b"body"), make_entry(check_id=f"guard/c{i}")) for i in range(3)]
-    real = JsonlSealStore.read
+    real = JsonlSealStore._parsed  # noqa: SLF001
 
-    def slow_read(self):
-        rows = real(self)
+    def slow_read(self, content):
+        rows = real(self, content)
         time.sleep(0.05)  # long enough for the others to read the same rows, if nothing stops them
         return rows
 
-    monkeypatch.setattr(JsonlSealStore, "read", slow_read)
+    monkeypatch.setattr(JsonlSealStore, "_parsed", slow_read)
     new: list[int] = []
     jobs = [threading.Thread(target=lambda: new.append(store.append_new(results))) for _ in range(4)]
     jobs += [threading.Thread(target=store.append, args=(results[0],)) for _ in range(4)]
@@ -426,7 +426,7 @@ def test_two_commands_at_once_number_and_compare_rows_one_after_the_other(tmp_pa
         job.start()
     for job in jobs:
         job.join(20)
-    rows = real(store)
+    rows = store.read()
     assert [row.id for row in rows] == list(range(1, len(rows) + 1))
     kept = [row.payload for row in rows]
     assert sum(new) + 4 == len(kept)
@@ -476,7 +476,7 @@ def test_an_output_that_is_no_regular_file_is_refused_and_left(tmp_path, command
 def test_a_store_never_appends_to_something_else(tmp_path):
     os.mkfifo(tmp_path / "pipe")
     with pytest.raises(OSError, match="not a regular file"):
-        append_whole(str(tmp_path / "pipe"), lambda: ROW)
+        append_whole(str(tmp_path / "pipe"), lambda _: ROW)
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
