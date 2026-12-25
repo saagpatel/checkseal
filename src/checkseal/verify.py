@@ -15,13 +15,14 @@ A verification is valid only if the verifier:
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .digest import sha256_file, sha256_hex
+from .digest import StrPath, sha256_file, sha256_hex
 from .dsse import PAYLOAD_TYPE, Envelope, pae
 from .hbresolve import ReportLoader, resolve_enforced_proof
 from .json_utils import loads_unique_json
@@ -82,6 +83,7 @@ class VerificationReport:
     freshness_ok: bool = True
     entries: list[EntryFinding] = field(default_factory=list)
     subject: Subject | None = None
+    issuer: str | None = None
 
     @property
     def authentic(self) -> bool:
@@ -118,7 +120,11 @@ class VerificationReport:
             f"seal tier: {self.tier}",
             f"[1] subject digest: {'OK' if self.subject_digest_ok else 'MISMATCH'} - {self.subject_reason}",
             f"    signature:      {'OK' if self.signature_ok else 'INVALID'} - {self.signature_reason}"
-            + (f" ({self.identity})" if self.identity else ""),
+            + (
+                f" ({self.identity}{f', issuer {self.issuer}' if self.issuer else ''})"
+                if self.identity
+                else ""
+            ),
             f"[2] freshness:      {'OK' if self.freshness_ok else 'FAILED'} - {self.freshness_reason}",
         ]
         if self.subject is not None:
@@ -148,7 +154,7 @@ def _kind_text(subject: Subject) -> str:
     return f"{subject.kind}{'' if known else ' (UNKNOWN KIND)'}, {media_type}"
 
 
-def load_envelope(seal_path: str) -> Envelope:
+def load_envelope(seal_path: StrPath) -> Envelope:
     """Load a T0/T1 .intoto.jsonl seal into a DSSE envelope.
 
     Only JSON whitespace is trimmed from the first line, so the framing accepted
@@ -171,7 +177,7 @@ def _predicate_from_envelope(env: Envelope) -> Predicate:
 
 
 def _check_subject(
-    predicate: Predicate, *, subject_path: str | None, subject_bytes: bytes | None
+    predicate: Predicate, *, subject_path: StrPath | None, subject_bytes: bytes | None
 ) -> tuple[bool, str]:
     if subject_path is not None and subject_bytes is not None:
         raise VCRError("give subject_path or subject_bytes, not both: they could be different subjects")
@@ -232,7 +238,8 @@ def _verify_entries(
             else:
                 try:
                     # Only True counts: a finished process, for one, is true even when it failed.
-                    reexec = "confirmed" if reexecutor(entry) is True else "FAILED"
+                    answer = reexecutor(entry)
+                    reexec = "confirmed" if answer is True else f"FAILED (answered {_what(answer)})"
                 except Exception as exc:  # a re-executor error is a failed confirmation
                     reexec = f"FAILED ({type(exc).__name__}: {exc})"
                 if reexec != "confirmed":
@@ -295,10 +302,10 @@ def _fail_finding(entry: CheckEntry, reason: str) -> EntryFinding:
 
 
 def verify_local_seal(
-    seal_path: str,
+    seal_path: StrPath,
     sig_verifier: SignatureVerifier,
     *,
-    subject_path: str | None = None,
+    subject_path: StrPath | None = None,
     subject_bytes: bytes | None = None,
     reexecutor: ReExecutor | None = None,
     loader: ReportLoader | None = None,
@@ -322,16 +329,24 @@ def verify_local_seal(
     )
 
     return VerificationReport(
-        tier=(identity.tier.value if identity else "T1"),
+        tier=(str(identity.tier) if identity else "T1"),
         subject_digest_ok=subject_ok,
         subject_reason=subject_reason,
         signature_ok=sig_ok,
         signature_reason=sig_reason,
         identity=(identity.subject if identity else None),
+        issuer=(identity.issuer if identity else None),
         freshness_reason="n/a: local tier has no transparency log; public N1 seals must be T2",
         entries=entries,
         subject=predicate.subject,
     )
+
+
+def _what(answer: object) -> str:
+    """Names a wrong answer from the caller's own code."""
+    if inspect.iscoroutine(answer):
+        answer.close()  # nobody will wait for it
+    return str(answer) if answer is None or answer is False else f"a value of type {type(answer).__name__}"
 
 
 def _verify_signature_local(
@@ -342,9 +357,14 @@ def _verify_signature_local(
     for sig in env.signatures:
         try:
             identity = sig_verifier.verify(data, sig)
-            return True, "Ed25519 signature valid over DSSE PAE", identity
         except VCRError as exc:
             last_err = str(exc)
+        except Exception as exc:  # the verifier may be the caller's own
+            last_err = f"{type(exc).__name__}: {exc}"
+        else:
+            if isinstance(identity, Identity):
+                return True, "Ed25519 signature valid over DSSE PAE", identity
+            last_err = f"the signature verifier answered {_what(identity)}, not an Identity"
     return False, last_err, None
 
 
@@ -353,7 +373,7 @@ def verify_keyless_seal(
     *,
     expected_identity: str,
     expected_issuer: str,
-    subject_path: str | None = None,
+    subject_path: StrPath | None = None,
     subject_bytes: bytes | None = None,
     reexecutor: ReExecutor | None = None,
     loader: ReportLoader | None = None,
@@ -394,6 +414,7 @@ def verify_keyless_seal(
         signature_ok=True,
         signature_reason="Sigstore keyless verified (cert chain + Rekor inclusion)",
         identity=identity.subject,
+        issuer=identity.issuer,
         freshness_reason=freshness_reason,
         freshness_ok=freshness_ok,
         entries=entries,
