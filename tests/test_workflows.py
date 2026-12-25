@@ -56,6 +56,7 @@ def _run(script: str, repo: Path, **env: str) -> tuple[int, list[str] | None, st
     )
     fake.chmod(0o755)
     full = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GITHUB_WORKSPACE": str(repo), **env}
+    full |= {"GITHUB_OUTPUT": str(repo.parent / "outputs"), "FOLDER": "signed"}
     shutil.rmtree(repo / "signed", ignore_errors=True)
     if "verify-keyless" in script:
         (repo / "signed").mkdir()  # what the signing step leaves
@@ -379,6 +380,14 @@ def test_the_public_name_is_the_stored_one(repo, workflow, store, file):
     assert code == 0 and signed is not None, output
     assert f"--name={odd}" in signed
     assert not (repo / "pwned").exists()
+    # A seal that came with the checkout is never this run's: nothing is signed, nothing uploaded.
+    (repo.parent / "outputs").unlink()
+    plain = {"seal.yml": "seal"}.get(workflow, workflow[5:-4]) + ".sigstore.json"
+    (repo / plain).write_text("old")
+    code, signed, _ = _run(script, repo, **env)
+    assert (code != 0, signed, (repo.parent / "outputs").exists()) == (True, None, False)
+    assert _uploads(workflow, "skipped", {plain, "signed/old"}, folder="") == {}
+    (repo / plain).unlink()
     for names in (["a", "b"], ["two\nlines"], [""]):
         store_as(*names)
         code, signed, _ = _run(script, repo, **env)
@@ -420,6 +429,8 @@ def test_no_seal_says_that_ci_ran_a_check_that_ran_elsewhere(repo):
     script = _script("seal-skillscan.yml", "checkseal seal-skillscan")
     _, scan, _ = _run(script, repo, REPORT="r", SKILL_PATH="p")
     assert scan is not None and scan[scan.index("--runner") + 1] == "fleet"
+    (repo / "t0.jsonl").touch()  # results that came with the checkout would be sealed as well
+    assert _run(script, repo, REPORT="r", SKILL_PATH="p")[1] is None
     _, harness, _ = _run(_script("seal-harness-config.yml", "seal_harness_config.py"), repo, REPORT="r")
     assert harness is not None and harness[harness.index("--runner") + 1] == "fleet"
     subject = ingest_operant_j_receipt(RECEIPTS[0])
@@ -489,23 +500,26 @@ def _steps(workflow: str) -> list[str]:
     return re.split(r"^      - ", text, flags=re.MULTILINE)[1:]
 
 
-def _uploads(workflow: str, verify: str, present: set[str], upload: str = "success") -> dict[str, list[str]]:
+def _uploads(
+    workflow: str, verify: str, present: set[str], upload: str = "success", folder: str = "signed.x"
+) -> dict[str, list[str]]:
     """What the upload steps send of the files in `present`, as {artifact name: files}.
 
-    `verify` and `upload` are the outcomes of the check after signing and of the normal upload.
+    `verify` and `upload` are the outcomes of the check after signing and of the normal upload,
+    `folder` is the output of the signing step: empty when it made none.
     """
     normal, again = (step for step in _steps(workflow) if "actions/upload-artifact@" in step)
     assert "        id: upload\n" in normal and "        if: " not in normal
     upload = upload if verify == "success" else "skipped"  # GitHub's default for a step without `if`
-    condition = (
-        r"always\(\) && steps\.upload\.outcome != 'success' && hashFiles\('signed/\*\*', '(\S+)'\) != ''"
-    )
+    condition = r"always\(\) && steps\.upload\.outcome != 'success' && steps\.sign\.outputs\.folder != '' && "
+    condition += r"hashFiles\(format\('\{0\}/\*\*', steps\.sign\.outputs\.folder\), '(\S+)'\) != ''"
     name = r"steps\.verify\.outcome == 'success' && '(\S+)' \|\| '(\S+)'"
     pattern = rf"        if: \$\{{\{{ {condition} \}}\}}\n(?:.*\n)+?          name: \$\{{\{{ {name} \}}\}}\n"
     found = re.search(pattern, again)
     assert found is not None, again
 
     def files(step: str) -> list[str]:
+        step = step.replace("${{ steps.sign.outputs.folder }}", folder)
         paths = step.split("          path:")[1].split("      #")[0].replace("|", "").split()
         hidden = "          include-hidden-files: true " in step
         sent = [f for f in present if f in paths or f"{f.split('/')[0]}/" in paths]
@@ -513,7 +527,7 @@ def _uploads(workflow: str, verify: str, present: set[str], upload: str = "succe
 
     if upload == "success":
         return {normal.split("          name: ")[1].split("\n")[0]: files(normal)}
-    if any(file == found[1] or file.startswith("signed/") for file in present):
+    if folder and any(file == found[1] or file.startswith(f"{folder}/") for file in present):
         return {found[2] if verify == "success" else found[3]: files(again)}
     return {}
 
@@ -544,7 +558,10 @@ def test_a_signed_seal_is_always_uploaded_but_unverified_only_under_that_name(tm
     fake.chmod(0o755)
     env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "SUBJECT": "s", "RECEIPT": "s", "NAME": "n"}
     job = tmp_path / "job"
-    job.mkdir()
+    (job / "signed").mkdir(parents=True)
+    (job / "signed" / "old").write_text("came with the checkout")
+    outputs = tmp_path / "outputs"
+    env["GITHUB_OUTPUT"] = str(outputs)
     passed = []
     for command in ("checkseal seal-keyless", "checkseal verify-keyless"):
         script = ["bash", "-e", "-c", _script(workflow, command)]
@@ -553,20 +570,24 @@ def test_a_signed_seal_is_always_uploaded_but_unverified_only_under_that_name(tm
         )
         if not passed[-1]:
             break
+        env["FOLDER"] = outputs.read_text().strip().removeprefix("folder=")
     assert passed == {0: [True, True], "no name": [False]}.get(code, [True, False])
-    (file,) = [p for p in job.rglob("*") if p.is_file()]
+    folder = outputs.read_text().strip().removeprefix("folder=")
+    (file,) = [p for p in job.rglob("*") if p.is_file() and p.name != "old"]
     assert file.read_text().strip() == "signed"
     present = str(file.relative_to(job))
-    ((name, sent),) = _uploads(workflow, "success" if code == 0 else "failure", {present}).items()
+    ((name, sent),) = _uploads(
+        workflow, "success" if code == 0 else "failure", {present, "signed/old"}, folder=folder
+    ).items()
     assert sent == [present]
     assert ("unverified" in name) is (code != 0)
-    assert present.startswith("signed/") is (code != 0)  # only a checked seal leaves that folder
+    assert present.startswith(f"{folder}/") is (code != 0)  # only a checked seal leaves that folder
 
 
 @pytest.mark.parametrize("workflow", ALL)
 def test_what_is_uploaded_after_other_endings(workflow):
     prefix = {"seal.yml": "seal"}.get(workflow, workflow.removeprefix("seal-").removesuffix(".yml"))
-    unverified, plain = f"signed/{prefix}.unverified.sigstore.json", f"{prefix}.sigstore.json"
+    unverified, plain = f"signed.x/{prefix}.unverified.sigstore.json", f"{prefix}.sigstore.json"
     ((good, sent),) = _uploads(workflow, "success", {plain}).items()
     assert sent == [plain]
     for verify in ("failure", "cancelled", "skipped"):
@@ -575,8 +596,6 @@ def test_what_is_uploaded_after_other_endings(workflow):
     for upload in ("failure", "cancelled", "skipped"):  # the check passed, but the file did not get out
         assert _uploads(workflow, "success", {plain}, upload) == {f"{good}-second-upload": [plain]}
     text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
-    # Named for the output, the check, the rename and the last upload. Nothing else goes there.
-    assert len(re.findall(r"signed/(?!\*)", text)) == 4
     assert "continue-on-error" not in text  # a check that did not pass keeps the job red
 
 
