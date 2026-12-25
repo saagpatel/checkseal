@@ -214,19 +214,25 @@ def _cmd_seal_keyless(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify_keyless(args: argparse.Namespace) -> int:
+    from .sign.keyless import KeylessVerificationError
     from .verify import verify_keyless_seal
 
     with open(args.seal, encoding="utf-8") as fh:
         bundle = fh.read()
-    report = verify_keyless_seal(
-        bundle,
-        expected_identity=args.identity,
-        expected_issuer=args.issuer,
-        subject_path=args.subject,
-        reexecutor=_build_reexecutor(args.reexec) if args.reexec else None,
-        loader=_build_loader(args.proof_root),
-        max_age_seconds=args.max_age,
-    )
+    try:
+        report = verify_keyless_seal(
+            bundle,
+            expected_identity=args.identity,
+            expected_issuer=args.issuer,
+            subject_path=args.subject,
+            reexecutor=_build_reexecutor(args.reexec) if args.reexec else None,
+            loader=_build_loader(args.proof_root),
+            max_age_seconds=args.max_age,
+        )
+    except KeylessVerificationError as exc:
+        # A refused seal is a failed verification (1), not a problem running the check (2).
+        print(f"{exc}\nVERDICT: FAIL")
+        return 1
     print(report.render(authentic_only=args.authentic_only))
     return 0 if report.passes(authentic_only=args.authentic_only) else 1
 

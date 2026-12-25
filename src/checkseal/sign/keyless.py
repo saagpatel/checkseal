@@ -24,6 +24,15 @@ from .base import Identity, SigningTier
 _SIGSTORE_HINT = "T2 keyless signing needs 'sigstore' (install checkseal[keyless])"
 
 
+class KeylessVerificationError(VCRError):
+    """Sigstore read the bundle and refused it: signature, certificate, identity or log entry."""
+
+
+def _one_line(exc: Exception) -> str:
+    # sigstore's own errors do not derive from ValueError, and some messages span many lines.
+    return f"{type(exc).__name__}: {' '.join(str(exc).split())}"
+
+
 def _import_sigstore() -> Any:
     try:
         import sigstore  # noqa: F401
@@ -41,23 +50,27 @@ def sign_statement_keyless(statement: dict[str, Any], *, identity_token: str | N
     the Fulcio cert and the Rekor inclusion proof as verification material.
     """
     _import_sigstore()
+    from sigstore.dsse import Statement
+    from sigstore.errors import Error as SigstoreError
     from sigstore.oidc import IdentityToken, detect_credential
     from sigstore.sign import ClientTrustConfig, SigningContext  # type: ignore[attr-defined]
 
-    raw_token = identity_token or detect_credential()
-    if raw_token is None:  # pragma: no cover - CI/OIDC only
-        raise VCRError("no ambient OIDC credential; pass identity_token or run in an OIDC context")
-    token = raw_token if isinstance(raw_token, IdentityToken) else IdentityToken(raw_token)
+    try:
+        raw_token = identity_token or detect_credential()
+        if raw_token is None:  # pragma: no cover - CI/OIDC only
+            raise VCRError("no ambient OIDC credential; pass identity_token or run in an OIDC context")
+        token = raw_token if isinstance(raw_token, IdentityToken) else IdentityToken(raw_token)
 
-    # sigstore 4.x: SigningContext.production() was removed in favour of an
-    # explicit trust config; production() carries the current TUF root.
-    ctx = SigningContext.from_trust_config(ClientTrustConfig.production())
-    from sigstore.dsse import Statement
+        # sigstore 4.x: SigningContext.production() was removed in favour of an
+        # explicit trust config; production() carries the current TUF root.
+        ctx = SigningContext.from_trust_config(ClientTrustConfig.production())
 
-    # sigstore's Statement wraps the same fields; hand it our canonical dict.
-    stmt = Statement(json.dumps(statement, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-    with ctx.signer(token) as signer:
-        bundle = signer.sign_dsse(stmt)
+        # sigstore's Statement wraps the same fields; hand it our canonical dict.
+        stmt = Statement(json.dumps(statement, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        with ctx.signer(token) as signer:
+            bundle = signer.sign_dsse(stmt)
+    except SigstoreError as exc:
+        raise VCRError(f"keyless signing failed ({_one_line(exc)})") from exc
     return bundle.to_json()
 
 
@@ -72,16 +85,26 @@ def verify_bundle_keyless(
     Confirms the signature, the Fulcio cert chains to the Sigstore trust root,
     the Rekor inclusion proof, and that the OIDC identity/issuer match policy.
     T2 is the only tier permitted to report ``attested_authority``.
+
+    Raises KeylessVerificationError when sigstore refuses the seal, and a plain
+    VCRError when it could not decide (malformed bundle, no trust root).
     """
     _import_sigstore()
+    from sigstore.errors import Error as SigstoreError
+    from sigstore.errors import VerificationError
     from sigstore.models import Bundle
     from sigstore.verify import Verifier
     from sigstore.verify.policy import Identity as IdentityPolicy
 
-    bundle = Bundle.from_json(bundle_json)
-    verifier = Verifier.production()
-    policy = IdentityPolicy(identity=expected_identity, issuer=expected_issuer)
-    payload_type, payload = verifier.verify_dsse(bundle, policy)
+    try:
+        bundle = Bundle.from_json(bundle_json)
+        verifier = Verifier.production()
+        policy = IdentityPolicy(identity=expected_identity, issuer=expected_issuer)
+        payload_type, payload = verifier.verify_dsse(bundle, policy)
+    except VerificationError as exc:
+        raise KeylessVerificationError(f"Sigstore refused the seal ({_one_line(exc)})") from exc
+    except SigstoreError as exc:
+        raise VCRError(f"Sigstore could not check the seal ({_one_line(exc)})") from exc
     if payload_type != "application/vnd.in-toto+json":
         raise VCRError(f"unexpected DSSE payloadType from bundle: {payload_type!r}")
     identity = Identity(
