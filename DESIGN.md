@@ -63,8 +63,9 @@ eligible Grade-A checks; evidence content remains producer-trusted.
 **D4 — `examples/receipts.html` verify → CLI is the full contract, page is an
 honest subset.** The browser page recomputes the live subject digest, checks
 Statement/predicate coupling and the Ed25519 signature, and renders `trust_floor`.
-It does not verify Rekor inclusion, re-execute checks, or resolve HarnessBench
-proofs. Evidence digests remain producer assertions in both clients.
+A genuine seal in which no check passed does not read as PASS there. The page does not
+verify Rekor inclusion, re-execute checks, resolve HarnessBench proofs or apply the
+profile rules. Evidence digests remain producer assertions in both clients.
 
 ## CONTRACT-DELTA FOR HOME BASE
 
