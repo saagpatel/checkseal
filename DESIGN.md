@@ -85,8 +85,10 @@ check's threat class is derived from `check.id`, which is producer-controlled, s
 a producer can rename a check to make any corpus "cover" it. The only unforgeable
 binding is a cryptographic one, so `resolve_enforced_proof` requires:
 
-1. Declare `threat_class` on each report (defense-in-depth; the semantic class
-   the corpus tests).
+1. A threat class that matches the check (defense-in-depth; the semantic class the
+   corpus tests). A report should declare `threat_class`, and a declared value must be
+   a string. Without one, the class is inferred from the corpus name:
+   `asi05-destructive-execution` gives `destructive-execution`.
 2. **Declare the subject config's `config_sha256` on each report** — this is a
    hard precondition, not a nicety. Resolution requires the report's
    `config_sha256` to equal the seal's `check.config_ref`, so a producer must
@@ -95,6 +97,11 @@ binding is a cryptographic one, so `resolve_enforced_proof` requires:
 A report without (2) **never resolves**: the verifier renders "gate unproven (weak
 binding)" and the enforced seal cannot pass. The rename attack and the weak-binding
 refusal are locked by `tests/test_propagation.py`.
+
+The figures of a report must agree with each other as well: the score with the counts,
+the counts with the rows in `results`, and each row's verdict with its `polarity` and
+`blocked`. Each `probe_id` counts once. Only the verdict
+is required in a row; the other three are checked when they are there.
 
 ## Modeling choices I own (flagged, not core-schema changes)
 
