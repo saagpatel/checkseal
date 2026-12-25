@@ -317,5 +317,8 @@ def test_an_open_file_has_no_path_to_be_replaced_at(store, tmp_path, fd):
         name = fd.format(fh.fileno())
         if not os.path.exists(name):
             pytest.skip("this system has no such names")
+        files.fcntl.flock(fh, files.fcntl.LOCK_SH)
         os.replace(tmp_path / "store", tmp_path / "moved")
         assert _ids(JsonlSealStore(name)) == [1]
+        with open(tmp_path / "moved", "rb") as other, pytest.raises(BlockingIOError):  # still locked
+            files.fcntl.flock(other, files.fcntl.LOCK_EX | files.fcntl.LOCK_NB)
