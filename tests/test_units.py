@@ -333,6 +333,7 @@ def test_a_store_of_another_make_is_held_to_the_same_rules(tmp_path):
     with pytest.raises(VCRError, match="other checks"):
         assemble(Hides(), subject)
 
+
 @pytest.mark.parametrize(
     ("ran_at", "fine"),
     [
