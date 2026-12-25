@@ -2,7 +2,7 @@
 
     checkseal keygen   --out KEY.pem
     checkseal seal     --store S.jsonl --subject FILE --name NAME --key KEY.pem --out SEAL
-    checkseal verify   SEAL --subject FILE --pubkey PUB.pem [--reexec-ok] [--proof-root DIR]
+    checkseal verify   SEAL --subject FILE --pubkey PUB.pem [--reexec CMD] [--proof-root DIR]
 
 The verifier is the contract; ``verify`` exits non-zero if the seal does not
 pass. T2 keyless seal/verify live behind the keyless extra and CI (they need an

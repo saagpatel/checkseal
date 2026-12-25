@@ -251,3 +251,20 @@ def test_the_printed_hint_makes_a_seal_that_keeps_the_subject(tmp_path, capsys, 
     plain = ["seal", "--store", str(store), "--subject", str(manifest), "--name", "x", "--key", str(key)]
     assert main([*plain, "--out", str(tmp_path / "plain")]) == 2
     assert not (tmp_path / "plain").exists()
+
+
+def test_the_module_text_names_only_options_that_exist():
+    import re
+
+    import checkseal.__main__ as cli
+
+    known = {o for p in _subparsers() for a in p._actions for o in a.option_strings}  # noqa: SLF001
+    named = set(re.findall(r"--[a-z][a-z-]+", cli.__doc__ or ""))
+    assert named and named <= known
+
+
+def _subparsers():
+    from checkseal.__main__ import build_parser
+
+    choices = next(a.choices for a in build_parser()._actions if a.dest == "cmd")  # noqa: SLF001
+    return list(choices.values())
