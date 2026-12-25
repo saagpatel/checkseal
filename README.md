@@ -60,7 +60,7 @@ infrastructure.
 
 ### Stack
 
-Python 3.12+, Node.js 26.11.1, uv, Ruff, mypy, pytest, Node's built-in test
+Python 3.12+, Node.js 26, uv, Ruff, mypy, pytest, Node's built-in test
 runner, and wheel packaging.
 
 ### Known risks
