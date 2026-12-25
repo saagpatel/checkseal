@@ -30,7 +30,12 @@ def assemble(store: SealStore, subject: Subject) -> Predicate:
     """
     # One read for everything: between two, the store could change and skip the check below.
     find = getattr(store, "results_for_subject", None)
-    results: list[CheckResult] = find(subject.digest) if find else _from_two_reads(store, subject.digest)
+    if find is not None and _age(store, "results_for_subject") <= min(
+        _age(store, "read_for_subject"), _age(store, "read")
+    ):
+        results: list[CheckResult] = find(subject.digest)
+    else:  # an inherited one knows nothing of what a newer method lowers or refuses
+        results = _from_two_reads(store, subject.digest)
     if not results:
         raise VCRError(f"no stored check-results for subject digest {subject.digest[:12]}...")
     stored = sorted({_kind_and_type(result.subject) for result in results})
@@ -47,8 +52,15 @@ def assemble(store: SealStore, subject: Subject) -> Predicate:
     return Predicate(subject=subject, checks=[result.entry for result in results])
 
 
+def _age(store: SealStore, name: str) -> int:
+    """How far back a method was defined: on the object itself, in its class, in an older one.
+    Oldest of all is one that no class has, such as a method passed on by ``__getattr__``."""
+    places = [getattr(store, "__dict__", {}), *(vars(cls) for cls in type(store).__mro__)]
+    return next((age for age, names in enumerate(places) if name in names), len(places))
+
+
 def _from_two_reads(store: SealStore, digest: str) -> list[CheckResult]:
-    """For a store without ``results_for_subject``: its own choice of entries, which may also be
+    """For a store without a ``results_for_subject`` of its own: its choice of entries, which may also be
     to refuse, with the subjects from ``read``. Both must show the same checks."""
     own = store.read_for_subject(digest)
     results = results_in(store.read(), digest)

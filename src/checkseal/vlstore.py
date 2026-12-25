@@ -17,6 +17,7 @@ extra and only *using* the store raises a helpful error.
 from __future__ import annotations
 
 import importlib
+import os
 from typing import Any
 
 from .json_utils import loads_unique_json
@@ -28,6 +29,8 @@ from .store import (
     claimed_subject,
     effective_entry,
     readable_payload,
+    reads_its_own_way,
+    results_in,
 )
 
 
@@ -64,6 +67,8 @@ class VerificationLedgerSealStore(SealStore):
     def _rows(self) -> list[Any]:
         """Every ledger record, ordered by id: check order is part of the signed bytes."""
         ledger_cls, _trust_cls = _load_vl()
+        if not os.path.exists(self._db):  # opening it would create an empty ledger
+            return []
         with ledger_cls(self._db) as ledger:
             return sorted((e.record for e in ledger.read_all()), key=lambda record: int(record.id))
 
@@ -100,7 +105,8 @@ class VerificationLedgerSealStore(SealStore):
 
         The ledger's trust limits what a payload claims about itself (``effective_entry``).
         A record that is or could be a malformed check result about this subject raises:
-        leaving it out could hide a failed check. See ``_may_be_about``.
+        leaving it out could hide a failed check. See ``_may_be_about``. A subclass with a
+        ``read`` of its own decides there what is stored, and with how much trust.
         """
         out: list[CheckResult] = []
         for record in self._rows():
@@ -112,6 +118,8 @@ class VerificationLedgerSealStore(SealStore):
                 raise VCRError(f"ledger record {record.id} is a malformed check result: {exc}") from exc
             entry = effective_entry(result.entry, Authority(record.source_trust.value))
             out.append(CheckResult(result.subject, entry))
+        if reads_its_own_way(self, VerificationLedgerSealStore):
+            return results_in(self.read(), subject_digest)
         return out
 
 

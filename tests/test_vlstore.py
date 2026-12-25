@@ -4,6 +4,7 @@ Skips cleanly when the optional ``vl`` extra (verification-ledger) is not instal
 """
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -31,6 +32,7 @@ from checkseal.model import (  # noqa: E402
 from checkseal.seal import assemble, sign_local  # noqa: E402
 from checkseal.store import CheckResult, JsonlSealStore, SealStore  # noqa: E402
 from checkseal.vlstore import VerificationLedgerSealStore  # noqa: E402
+from conftest import make_entry, make_subject  # noqa: E402
 
 
 def _result(
@@ -283,3 +285,27 @@ def test_a_ledger_that_changes_meanwhile_cannot_skip_the_kind_check(tmp_path, mo
     monkeypatch.setattr(vl, "_rows", lambda: answers.pop() if answers else [])
     with pytest.raises(VCRError, match="stored for"):
         assemble(vl, Subject(kind="artifact", digest="aa" * 32, name="x", media_type="application/json"))
+
+
+@pytest.mark.parametrize("make", [JsonlSealStore, VerificationLedgerSealStore])
+def test_a_subclass_with_a_read_of_its_own_decides_what_is_sealed(tmp_path, make):
+    """As in 0.1.1: it may add results, here a failed check from an archive, or lower trust."""
+    archive, subject = JsonlSealStore(str(tmp_path / "archive")), make_subject()
+    archive.append(CheckResult(subject, make_entry(check_id="review/bad", result=Result.FAIL)))
+
+    class Archived(make):
+        def read(self):
+            return [replace(row, source_trust=Authority.INGESTED) for row in archive.read() + super().read()]
+
+    store = Archived(str(tmp_path / "store"))
+    assert store.read_for_subject(subject.digest)[0].check.id == "review/bad"
+    assert not (tmp_path / "store").exists()  # reading creates nothing
+    store.append(CheckResult(subject, make_entry(check_id="review/ok")))
+    for entries in (store.read_for_subject(subject.digest), assemble(store, subject).checks):
+        assert [(e.check.id, e.provenance.authority) for e in entries] == [
+            ("review/bad", Authority.INGESTED),
+            ("review/ok", Authority.INGESTED),
+        ]
+    borrowed = make(str(tmp_path / "other"))
+    borrowed.read = archive.read  # a method of another store is one of its own as well
+    assert borrowed.read_for_subject(subject.digest)[0].check.id == "review/bad"

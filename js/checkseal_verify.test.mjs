@@ -70,15 +70,19 @@ test("tampered artifact is caught (digest mismatch)", async () => {
   assert.equal(r.authenticSubset, false);
 });
 
-test("wrong public key fails the signature", async () => {
+test("wrong public key fails the signature, also without a key id that gives it away", async () => {
   const f = fixture();
-  const r = await verifySeal({
-    envelope: f.envelope,
-    artifactBytes: b64(f.artifact_b64),
-    publicKeyRaw: b64(f.wrong_pubkey_raw_b64),
-  });
-  assert.equal(r.signatureOk, false);
-  assert.equal(r.authenticSubset, false);
+  const [{ sig }] = f.envelope.signatures;
+  for (const [envelope, reason] of [
+    [f.envelope, /key id mismatch/],
+    [{ ...f.envelope, signatures: [{ sig }] }, /did not verify under the supplied key/],
+  ]) {
+    const [artifactBytes, publicKeyRaw] = [b64(f.artifact_b64), b64(f.wrong_pubkey_raw_b64)];
+    const r = await verifySeal({ envelope, artifactBytes, publicKeyRaw });
+    assert.equal(r.signatureOk, false);
+    assert.equal(r.authenticSubset, false);
+    assert.match(r.signatureReason, reason);
+  }
 });
 
 test("a mutated payload is rejected (tampered claim)", async () => {
@@ -113,54 +117,60 @@ test("a structurally broken payload fails gracefully, no throw", async () => {
   assert.equal(r.authenticSubset, false);
 });
 
-test("shared valid and invalid schema fixtures are loaded consistently", async () => {
-  for (const [name, invalid] of [["valid-statement.json", false], ["invalid-statement.json", true]]) {
-    const statement = readFileSync(join(repoRoot, "tests/fixtures/schema", name), "utf8");
-    const envelope = { payloadType: "application/vnd.in-toto+json", payload: Buffer.from(statement).toString("base64"), signatures: [{ sig: "AA==" }] };
-    const report = await verifySeal({ envelope, artifactBytes: new Uint8Array() });
-    assert.equal(Boolean(report.malformed), invalid, name);
+const validStatement = () =>
+  JSON.parse(readFileSync(join(repoRoot, "tests/fixtures/schema/valid-statement.json"), "utf8"));
+
+// Everything around the payload is in order, so a refusal can only be about the payload.
+const around = (payload) => ({
+  payloadType: "application/vnd.in-toto+json",
+  payload: Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload)).toString("base64"),
+  signatures: [{ sig: "AA==" }],
+});
+
+test("each malformed Statement is refused for its own fault, and the unchanged one is read", async () => {
+  const read = await verifySeal({ envelope: around(validStatement()), artifactBytes: new Uint8Array() });
+  assert.equal(read.malformed, undefined, read.signatureReason);
+  assert.equal(read.entries.length, 1);
+
+  const invalid = readFileSync(join(repoRoot, "tests/fixtures/schema/invalid-statement.json"), "utf8");
+  for (const [mutate, reason] of [
+    [() => invalid, /unsupported VCR predicate version/],
+    [() => "{", /JSON/],
+    [(s) => { s._type = "wrong"; }, /unsupported Statement type/],
+    [(s) => { s.predicateType = "wrong"; }, /unsupported predicate type/],
+    [(s) => { s.predicate.checks = []; }, /checks must be non-empty/],
+    [(s) => { s.predicate.checks = [null]; }, /checks\[0\]: must be an object/],
+    [(s) => { s.predicate.checks[0].runtime.duration_ms = -1; }, /duration_ms: non-negative int/],
+    [(s) => { s.predicate.checks[0].runtime.duration_ms = 1.5; }, /duration_ms: non-negative int/],
+    [(s) => { s.predicate.checks[0].runtime.duration_ms = "1"; }, /duration_ms: non-negative int/],
+    [(s) => { s.subject = []; }, /Statement subject must contain one object/],
+    [(s) => { s.subject.push(s.subject[0]); }, /Statement subject must contain one object/],
+    [(s) => { s.predicate.checks[0].check.id = '<img src=x onerror="alert(1)">'; }, /check\.id: bad pattern/],
+  ]) {
+    const statement = validStatement();
+    const envelope = around(mutate(statement) ?? statement);
+    const failed = await verifySeal({ envelope, artifactBytes: new Uint8Array() });
+    assert.equal(failed.malformed, true, String(reason));
+    assert.equal(failed.authenticSubset, false);
+    assert.deepEqual(failed.entries, []);
+    assert.match(failed.signatureReason, reason);
+    assert.doesNotMatch(renderReport(failed), /<img/);
   }
 });
 
-test("injection-shaped check ids are refused before they can be rendered", async () => {
-  const statement = JSON.parse(readFileSync(join(repoRoot, "tests/fixtures/schema/valid-statement.json"), "utf8"));
-  statement.predicate.checks[0].check.id = '<img src=x onerror="alert(1)">';
-  const envelope = { payloadType: "application/vnd.in-toto+json", payload: Buffer.from(JSON.stringify(statement)).toString("base64"), signatures: [{ sig: "AA==" }] };
-  const report = await verifySeal({ envelope, artifactBytes: new Uint8Array() });
-  assert.equal(report.malformed, true);
-  assert.deepEqual(report.entries, []);
-  assert.doesNotMatch(renderReport(report), /<img/);
-});
-
-test("malformed entries and tampered payloads produce failed reports", async () => {
-  const statement = JSON.parse(readFileSync(join(repoRoot, "tests/fixtures/schema/valid-statement.json"), "utf8"));
-  statement.predicate.checks = [null];
-  const envelope = { payloadType: "application/vnd.in-toto+json", payload: Buffer.from(JSON.stringify(statement)).toString("base64"), signatures: [] };
-  const malformed = await verifySeal({ envelope, artifactBytes: new Uint8Array() });
-  assert.equal(malformed.malformed, true);
-  const tampered = await verifySeal({ envelope: { ...envelope, payload: "%%%" }, artifactBytes: new Uint8Array() });
-  assert.equal(tampered.malformed, true);
-  assert.equal(tampered.authenticSubset, false);
-
-  const validStatement = JSON.parse(
-    readFileSync(join(repoRoot, "tests/fixtures/schema/valid-statement.json"), "utf8"),
-  );
-  for (const mutate of [
-    (value) => { value._type = "wrong"; },
-    (value) => { value.predicateType = "wrong"; },
-    (value) => { value.predicate.checks = []; },
-    (value) => { value.predicate.checks[0].runtime.duration_ms = -1; },
+test("a malformed envelope around a valid Statement is refused for its own fault", async () => {
+  for (const [change, reason] of [
+    [{ payload: "%%%" }, /not canonical padded base64/],
+    [{ signatures: [] }, /signatures: non-empty list/],
+    [{ signatures: [{ sig: "" }] }, /signatures\[0\]\.sig: empty/],
+    [{ signatures: [{ sig: "AA==", cert: 1 }] }, /signatures\[0\]\.cert: must be a string/],
+    [{ signatures: [{ sig: "AA==", keyid: 1 }] }, /signatures\[0\]\.keyid: must be a string/],
+    [{ payloadType: "text/plain" }, /unexpected DSSE payloadType/],
   ]) {
-    const candidate = structuredClone(validStatement);
-    mutate(candidate);
-    const malformedEnvelope = {
-      payloadType: "application/vnd.in-toto+json",
-      payload: Buffer.from(JSON.stringify(candidate)).toString("base64"),
-      signatures: [],
-    };
-    const failed = await verifySeal({ envelope: malformedEnvelope, artifactBytes: new Uint8Array() });
+    const envelope = { ...around(validStatement()), ...change };
+    const failed = await verifySeal({ envelope, artifactBytes: new Uint8Array() });
     assert.equal(failed.malformed, true);
-    assert.equal(failed.authenticSubset, false);
+    assert.match(failed.signatureReason, reason);
   }
 });
 

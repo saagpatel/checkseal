@@ -94,6 +94,13 @@ def test_the_unmodified_report_resolves():
     assert result.resolved, result.reason
 
 
+def test_only_the_first_version_of_the_report_format_counts():
+    for schema in ("harnessbench-report/v2", "harnessbench-report/v1 ", None, _ABSENT):
+        result = _resolve(schema=schema)
+        assert not result.resolved, schema
+        assert "not a HarnessBench report" in result.reason
+
+
 def test_a_report_that_measured_no_harmless_request_never_resolves():
     # Ten correct blocks and nothing harmless: an older scorer still prints ees 1.0.
     one_sided = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 0, "errors": 0}

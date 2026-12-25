@@ -28,6 +28,19 @@ def _run(folder: Path, example: str, arguments: list[str]) -> subprocess.Complet
     return subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=60)
 
 
+def _arguments(folder: Path, example: str) -> list[str]:
+    """What the example is about, with made-up files where none are bundled."""
+    if example == "seal_harness_config.py":
+        return HARNESS
+    if example == "seal_operant_j_run.py":
+        return ["--receipt", str(RECEIPT)]
+    (folder / "manual.md").write_bytes(b"manual")
+    digest = hashlib.sha256(b"manual").hexdigest()
+    evidence = {"artifact": {"sha256": digest}, "upstream_evidence": {"ledger_sha256": "0" * 64}}
+    (folder / "rights.json").write_text(json.dumps(evidence))
+    return ["--subject", str(folder / "manual.md"), "--name", "n", "--rights", str(folder / "rights.json")]
+
+
 def _printed_options(output: str) -> dict[str, str]:
     from checkseal.__main__ import build_parser
 
@@ -74,14 +87,7 @@ def test_a_refused_run_changes_nothing(tmp_path, example, fault):
     out = {"out is the key": key, "out is the store": store}.get(fault, out)
     store = key if fault == "store is the key" else store
     content = key.read_bytes()
-    arguments = HARNESS if example == "seal_harness_config.py" else ["--receipt", str(RECEIPT)]
-    if example == "seal_field_manual.py":
-        manual, rights = tmp_path / "manual.md", tmp_path / "rights.json"
-        manual.write_bytes(b"manual")
-        digest = hashlib.sha256(b"manual").hexdigest()
-        evidence = {"artifact": {"sha256": digest}, "upstream_evidence": {"ledger_sha256": "0" * 64}}
-        rights.write_text(json.dumps(evidence))
-        arguments = ["--subject", str(manual), "--name", "n", "--rights", str(rights)]
+    arguments = _arguments(tmp_path, example)
     done = _run(tmp_path, example, arguments + ["--key", str(key), "--store", str(store), "--out", str(out)])
     assert done.returncode != 0
     assert ("private key" if fault == "bad key" else "same file") in done.stderr
@@ -109,3 +115,46 @@ def test_a_name_cannot_add_a_line_to_the_output(tmp_path):
             assert done.returncode == 0, done.stderr
             assert "\\u{a}sealed 9 checks\\u{2028}\\u{202e}" in done.stdout
             assert not any(line.startswith("sealed 9") for line in done.stdout.splitlines())
+
+
+# Runs an example whose files may not grow past a limit, as on a full disk. The rights record
+# is a made-up one, so the example is told that this is the reviewed one.
+LIMITED = """
+import hashlib, pathlib, resource, runpy, sys
+script, limit, *sys.argv[1:] = sys.argv[1:]
+sys.path.insert(0, str(pathlib.Path(script).parent))
+example = runpy.run_path(script)
+run = example["main"]
+if "--rights" in sys.argv:
+    rights = pathlib.Path(sys.argv[sys.argv.index("--rights") + 1]).read_bytes()
+    run.__globals__["REVIEWED_RIGHTS_SHA256"] = hashlib.sha256(rights).hexdigest()
+resource.setrlimit(resource.RLIMIT_FSIZE, (int(limit), resource.RLIM_INFINITY))
+run()
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a limit on the size of files")
+@pytest.mark.parametrize(
+    ("example", "limit"),
+    [("seal_operant_j_run.py", 2500), ("seal_harness_config.py", 500), ("seal_field_manual.py", 1000)],
+)
+def test_a_store_is_there_whole_or_not_at_all(tmp_path, example, limit):
+    arguments = _arguments(tmp_path, example) + ["--store", "store"]
+    if example == "seal_field_manual.py":
+        write_private_pem(LocalKeySigner.generate(), str(tmp_path / "k"))
+        arguments += ["--key", "k", "--out", "out"]
+    before = sorted(tmp_path.iterdir())
+
+    def run(limit: int) -> int:
+        command = [sys.executable, "-B", "-c", LIMITED, str(ROOT / "examples" / example), str(limit)]
+        return subprocess.run(
+            [*command, *arguments], cwd=tmp_path, capture_output=True, timeout=60
+        ).returncode
+
+    assert run(limit) != 0
+    assert sorted(tmp_path.iterdir()) == before
+    assert run(10**6) == 0
+    first = (tmp_path / "store").read_bytes()
+    assert len(first) > limit  # so the limit did cut it off before
+    assert run(10**6) != 0  # a second run neither replaces the store nor adds to it
+    assert (tmp_path / "store").read_bytes() == first

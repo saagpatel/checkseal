@@ -564,3 +564,32 @@ def test_every_seal_workflow_verifies_before_it_uploads():
             text.index(w) for w in ("seal-keyless \\", "verify-keyless", "upload-artifact@")
         )
         assert sign < check < upload, path.name
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+@pytest.mark.parametrize("listed", ["both", "wrong hash", "one missing", "one too many", "none", "no answer"])
+def test_a_release_is_confirmed_only_with_the_two_recorded_files(tmp_path, listed):
+    files = {"checkseal-1.0-py3-none-any.whl": "a" * 64, "checkseal-1.0.tar.gz": "b" * 64}
+    sums = "\n".join(f"{digest}  {name}" for name, digest in files.items())
+    if listed == "wrong hash":
+        files["checkseal-1.0.tar.gz"] = "c" * 64
+    elif listed == "one missing":
+        del files["checkseal-1.0.tar.gz"]
+    elif listed == "one too many":
+        files["checkseal-1.0-cp312-none-any.whl"] = "d" * 64
+    elif listed == "none":
+        files = {}
+    urls = [{"filename": name, "digests": {"sha256": digest}} for name, digest in reversed(files.items())]
+    (tmp_path / "answer").write_text(json.dumps({"urls": urls}))
+    # `curl` hands over the prepared answer when it is asked for this very version.
+    curl = (
+        '#!/bin/sh\nfor last; do :; done\n[ "$last" = https://pypi.org/pypi/checkseal/1.0/json ] || exit 2\n'
+    )
+    curl += "exit 22\n" if listed == "no answer" else "cp answer listed.json\n"
+    for name, text in (("curl", curl), ("sleep", "#!/bin/sh\n")):
+        (tmp_path / name).write_text(text)
+        (tmp_path / name).chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path)}
+    script = ["bash", "-eo", "pipefail", "-c", _script("publish.yml", "pypi.org/pypi/")]
+    done = subprocess.run(script, env={**env, "TAG": "v1.0", "SUMS": sums}, capture_output=True, timeout=60)
+    assert (done.returncode == 0) is (listed == "both"), done.stdout + done.stderr

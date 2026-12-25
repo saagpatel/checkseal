@@ -58,12 +58,73 @@ def default_report_loader(uri: str) -> bytes:
     path = uri[len("file://") :] if uri.startswith("file://") else uri
     if path.startswith(("http://", "https://")):
         raise ProofError("remote enforced_proof fetch is not enabled in the offline verifier")
-    # Without blocking, or a named pipe that nobody writes to would hold up the verifier.
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    return _read_regular(os.open(path, _READ), path)
+
+
+# Without blocking, or a named pipe that nobody writes to would hold up the verifier.
+_READ = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+
+
+def _read_regular(fd: int, path: str) -> bytes:
+    # First the kind: fdopen refuses a folder, and would then leave the descriptor open.
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ProofError(f"{path} is not a regular file")
     with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-            raise ProofError(f"{path} is not a regular file")
         return fh.read()
+
+
+def confined_report_loader(root: str) -> ReportLoader:
+    """A loader that reads only files inside the folder `root`; relative paths start there.
+
+    A link that leads to a place inside is followed. The path is resolved first and then opened
+    folder by folder from the root, without following links, so one that is swapped in between
+    does not lead outside. Where the system cannot do that (Windows), the file is opened, the
+    path resolved once more, and the file refused if it is not the one found there.
+    """
+    root = os.path.realpath(root)
+
+    def resolve(path: str, uri: str) -> str:
+        full = os.path.realpath(path)
+        try:
+            inside = os.path.commonpath([root, full]) == root
+        except ValueError:  # another drive on Windows
+            inside = False
+        if not inside:
+            raise ProofError(f"enforced_proof path escapes --proof-root: {uri!r}")
+        return full
+
+    def loader(uri: str) -> bytes:
+        given = os.path.join(root, uri.removeprefix("file://"))  # an absolute path stays as it is
+        full = resolve(given, uri)
+        if os.open in os.supports_dir_fd:
+            return _read_regular(_open_below(root, os.path.relpath(full, root).split(os.sep)), full)
+        fd = os.open(full, _READ)
+        try:
+            same = os.path.samestat(os.fstat(fd), os.stat(resolve(given, uri)))
+        except BaseException:
+            os.close(fd)
+            raise
+        if not same:
+            os.close(fd)
+            raise ProofError(f"{full} was replaced while it was being opened")
+        return _read_regular(fd, full)
+
+    return loader
+
+
+def _open_below(root: str, parts: list[str]) -> int:
+    # Entering a folder needs no right to list it, where the system has a flag that says so.
+    enter = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+    folder = os.open(root, enter)
+    try:
+        for name in parts[:-1]:
+            inner = os.open(name, enter, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+        return os.open(parts[-1], _READ | os.O_NOFOLLOW, dir_fd=folder)
+    finally:
+        os.close(folder)
 
 
 class ProofError(ValueError):

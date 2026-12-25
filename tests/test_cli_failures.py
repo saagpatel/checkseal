@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import replace
 
@@ -12,6 +13,7 @@ from checkseal.sign.local import write_public_pem
 from checkseal.verify import load_envelope
 from conftest import make_entry, make_subject, write_hb_report
 from test_end_to_end import _seal_two_checks
+from test_files import _command, _files
 from test_skillscan import FIXTURE_BUNDLE, make_report
 
 
@@ -310,3 +312,91 @@ def test_a_scan_without_a_real_time_writes_nothing(tmp_path):
     scan = ["seal-skillscan", "--report", str(report), "--bundle", str(FIXTURE_BUNDLE), "--store", str(store)]
     assert main([*scan, "--manifest-out", str(manifest)]) == 2
     assert not store.exists() and not manifest.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs links")
+@pytest.mark.parametrize("descriptors", [True, False])
+@pytest.mark.parametrize("swapped", ["reports", "reports/deep", "reports/deep/r.json"])
+def test_a_proof_path_swapped_after_the_check_does_not_lead_outside(
+    tmp_path, monkeypatch, swapped, descriptors
+):
+    from checkseal.__main__ import _build_loader
+
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    for folder, content in ((root, b"inside"), (outside, b"outside")):
+        (folder / "reports" / "deep").mkdir(parents=True)
+        (folder / "reports" / "deep" / "r.json").write_bytes(content)
+    (root / "link").symlink_to(root / "reports")
+    if not descriptors:  # as on Windows
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    load = _build_loader(str(root))
+    assert load is not None
+    assert load("reports/deep/r.json") == load("link/deep/r.json") == b"inside"
+    real, todo = os.path.realpath, [swapped]
+
+    def resolve_then_swap(path, **kwargs):
+        found = real(path, **kwargs)
+        if todo:
+            (root / todo[0]).rename(tmp_path / "away")
+            (root / todo[0]).symlink_to(outside / todo.pop())
+        return found
+
+    monkeypatch.setattr(os.path, "realpath", resolve_then_swap)
+    with pytest.raises((OSError, ValueError)):
+        load("reports/deep/r.json")
+    assert not todo
+
+
+@pytest.mark.parametrize("existed", [True, False])
+@pytest.mark.parametrize(
+    ("step", "number", "stored"),
+    [("fsync", 1, 0), ("fsync", 2, 0), ("append_whole", 1, 0), ("replace", 1, 2), ("replace", 2, 2)],
+)
+def test_a_scan_that_fails_half_way_leaves_no_mixed_outputs(
+    tmp_path, monkeypatch, step, number, stored, existed
+):
+    import checkseal.store
+
+    files = _files(tmp_path, "seal-skillscan")
+    files["store"].unlink()
+    outputs = [files["manifest_out"], files["out"]]
+    for path in outputs if existed else []:
+        path.write_bytes(b"old " + path.name.encode())
+    before = {p.name: p.read_bytes() for p in files["out"].parent.iterdir()}
+    where = checkseal.store if step == "append_whole" else os
+    real, calls = getattr(where, step), []
+
+    def fail_once(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == number:
+            raise OSError("no space left on device")
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(where, step, fail_once)
+        assert main(_command("seal-skillscan", files)) == 2
+    after = {p.name: p.read_bytes() for p in files["out"].parent.iterdir()}
+    # A stored check without a seal is fine: the next run finds it. The other way round is not.
+    assert len(after.pop(files["store"].name, b"").splitlines()) == stored
+    assert after == before
+    assert main(_command("seal-skillscan", files)) == 0
+    assert len(files["store"].read_bytes().splitlines()) == 2
+    assert len(list(files["out"].parent.iterdir())) == len(before) + (1 if existed else 3)
+
+
+def test_old_outputs_that_cannot_be_put_back_are_named(tmp_path, monkeypatch, capsys):
+    files = _files(tmp_path, "seal-skillscan")
+    files["manifest_out"].write_bytes(b"old")
+    real, calls = os.replace, []
+
+    def fail_from_the_second(*args):
+        calls.append(args)
+        if len(calls) > 1:
+            raise OSError("the disk has gone")
+        real(*args)
+
+    monkeypatch.setattr(os, "replace", fail_from_the_second)
+    assert main(_command("seal-skillscan", files)) == 2
+    [kept] = [p for p in files["out"].parent.iterdir() if p.name.endswith(".old")]
+    assert kept.read_bytes() == b"old"
+    assert str(kept) in capsys.readouterr().err

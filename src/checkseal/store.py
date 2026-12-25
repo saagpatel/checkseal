@@ -87,6 +87,12 @@ def results_in(rows: Iterable[T0Record], subject_digest: str) -> list[CheckResul
     return [CheckResult(r.subject, effective_entry(r.entry, trust)) for r, trust in results]
 
 
+def reads_its_own_way(store: SealStore, base: type) -> bool:
+    """Whether a subclass, or the object itself, has replaced the ``read`` of `base`."""
+    read = store.read
+    return getattr(read, "__func__", None) is not vars(base)["read"] or read.__self__ is not store  # type: ignore[attr-defined]
+
+
 def readable_payload(result: CheckResult) -> str:
     """The canonical JSON to store. Raises VCRError for a result that reading or sealing would
     refuse: one such row in an append-only store would block every later seal from it."""
@@ -118,8 +124,9 @@ class SealStore(Protocol):
         lower it with ``effective_entry``, or refuse.
 
         A store may also have ``results_for_subject``, which returns them as ``CheckResult``
-        with the stored subjects. ``assemble`` prefers it; else it calls this method and ``read``, and refuses
-        when the two show different checks."""
+        with the stored subjects. ``assemble`` prefers it, unless a subclass has a newer version
+        of this method or of ``read``. Then, or without it, it calls these two and refuses when
+        they show different checks."""
         ...
 
 
@@ -215,8 +222,11 @@ class JsonlSealStore(SealStore):
         """The same with the stored subjects, from one read of the file.
 
         A malformed result about another subject does not stand in the way. One whose subject
-        cannot be read could be about this one, so it raises.
+        cannot be read could be about this one, so it raises. A subclass with a ``read`` of its
+        own decides there what is stored, and with how much trust.
         """
+        if reads_its_own_way(self, JsonlSealStore):
+            return results_in(self.read(), subject_digest)
         out: list[CheckResult] = []
         for where, row in self._numbered():
             if claimed_subject(row.payload) not in (subject_digest, None):

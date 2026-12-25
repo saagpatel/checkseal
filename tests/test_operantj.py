@@ -28,11 +28,9 @@ VCR_V01 = "https://saagarpatel.dev/schema/vcr/v0.1"
 _CONFIG_REF = sha256_hex(b"frozen-docket+answers+rubric")
 
 
-def _vcr_record(case_id: str, result: str, *, enforced: str = "observed", proof: bool = False) -> dict:
+def _vcr_record(case_id: str, result: str, *, enforced: str = "observed") -> dict:
     """A minimal vcr-core v0.1 in-toto statement, shaped like operantj/emit_vcr.py output."""
     verdict: dict = {"result": result, "enforced": enforced, "score": 0.9}
-    if proof:
-        verdict["enforced_proof"] = {"sha256": sha256_hex(b"x"), "uri": "x"}
     return {
         "_type": "https://in-toto.io/Statement/v1",
         "predicateType": VCR_V01,
@@ -210,9 +208,13 @@ def test_refuses_an_enforced_record(tmp_path):
         entry_from_vcr_v01(rec)
 
 
-def test_refuses_an_enforced_proof_pointer(tmp_path):
-    rec = _vcr_record("ref-window-deploy", "pass", proof=True)
-    with pytest.raises(VCRError, match="enforced_proof"):
+@pytest.mark.parametrize("place", ["verdict", "predicate"])
+def test_refuses_an_enforced_proof_pointer(place):
+    rec = _vcr_record("ref-window-deploy", "pass")
+    entry_from_vcr_v01(rec)
+    where = rec["predicate"] if place == "predicate" else rec["predicate"]["verdict"]
+    where["enforced_proof"] = {"sha256": sha256_hex(b"x"), "uri": "x"}
+    with pytest.raises(VCRError, match="must not carry an enforced_proof"):
         entry_from_vcr_v01(rec)
 
 
