@@ -70,7 +70,9 @@ you publish it. Before it signs publicly, it makes the same seal with a throwawa
 key and stops if that one does not verify. For enforced checks, `proof_root` is the
 folder that the proof paths in the store are relative to. Use `.` when they start at
 the repository root, as in the bundled example. For a skill or an MCP server, give it the `media_type`
-that `checkseal seal-skillscan` recorded in the store.
+that `checkseal seal-skillscan` recorded in the store. If the check after signing fails
+or cannot run, the job fails and the seal comes as `checkseal-t2-seal-unverified`. Do not
+publish that one before `checkseal verify-keyless` accepts it.
 
 ## Verification
 
