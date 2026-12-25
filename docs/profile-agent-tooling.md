@@ -128,7 +128,8 @@ onto scanner detector families (MCPAudit is the reference emitter, arriving in P
   report identified by digest. A `log-digest` evidence kind may carry grade A when the scan
   meets that re-executability bar; when in doubt, emit B — the honest default for a report you
   cannot promise to reproduce. **Grade C (human attestation) is forbidden** for `scan/` checks —
-  a human cannot attest a scanner's verdict.
+  a human cannot attest a scanner's verdict. Evidence of kind `reviewer-id` is human attestation
+  and must have grade C, so no `scan/` check may use it.
 
 ## Honesty boundaries (inherited, applied)
 
