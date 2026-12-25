@@ -59,7 +59,7 @@ jobs:
         id: sign
         run: |
           name="$(python -I .github/stored_name.py oj.jsonl "$RECEIPT" "$NAME")"
-          [ ! -e operant-j.sigstore.json ] || { echo "::error::operant-j.sigstore.json came with the checkout"; exit 1; }
+          [ ! -e operant-j.sigstore.json ] && [ ! -L operant-j.sigstore.json ] || { echo "::error::operant-j.sigstore.json came with the checkout"; exit 1; }
           folder="$(mktemp -d signed.XXXXXX)"  # for the seal alone: if a later step fails, all of it is uploaded
           echo "folder=$folder" >> "$GITHUB_OUTPUT"
           python -I -m checkseal seal-keyless \

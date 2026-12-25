@@ -46,7 +46,7 @@ jobs:
       # --runner fleet: the scan was made before, outside CI. This job only signs its report.
       - name: Ingest the vendored report (identity re-derived from the cloned bytes)
         run: |
-          [ ! -e t0.jsonl ] || { echo "::error::t0.jsonl came with the checkout"; exit 1; }
+          [ ! -e t0.jsonl ] && [ ! -L t0.jsonl ] || { echo "::error::t0.jsonl came with the checkout"; exit 1; }
           python -I -m checkseal seal-skillscan \
             --report "$REPORT" \
             --bundle "/tmp/skills/$SKILL_PATH" \
@@ -58,7 +58,7 @@ jobs:
         id: sign
         run: |
           name="$(python -I .github/stored_name.py t0.jsonl subject.manifest.json "")"
-          [ ! -e skillscan.sigstore.json ] || { echo "::error::skillscan.sigstore.json came with the checkout"; exit 1; }
+          [ ! -e skillscan.sigstore.json ] && [ ! -L skillscan.sigstore.json ] || { echo "::error::skillscan.sigstore.json came with the checkout"; exit 1; }
           folder="$(mktemp -d signed.XXXXXX)"  # for the seal alone: if a later step fails, all of it is uploaded
           echo "folder=$folder" >> "$GITHUB_OUTPUT"
           python -I -m checkseal seal-keyless \

@@ -383,11 +383,12 @@ def test_the_public_name_is_the_stored_one(repo, workflow, store, file):
     # A seal that came with the checkout is never this run's: nothing is signed, nothing uploaded.
     (repo.parent / "outputs").unlink()
     plain = {"seal.yml": "seal"}.get(workflow, workflow[5:-4]) + ".sigstore.json"
-    (repo / plain).write_text("old")
-    code, signed, _ = _run(script, repo, **env)
-    assert (code != 0, signed, (repo.parent / "outputs").exists()) == (True, None, False)
+    for came in (lambda: (repo / plain).write_text("old"), lambda: (repo / plain).symlink_to("nowhere")):
+        came()
+        code, signed, _ = _run(script, repo, **env)
+        assert (code != 0, signed, (repo.parent / "outputs").exists()) == (True, None, False)
+        (repo / plain).unlink()
     assert _uploads(workflow, "skipped", {plain, "signed/old"}, folder="") == {}
-    (repo / plain).unlink()
     for names in (["a", "b"], ["two\nlines"], [""]):
         store_as(*names)
         code, signed, _ = _run(script, repo, **env)

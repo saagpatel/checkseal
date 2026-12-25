@@ -58,7 +58,7 @@ jobs:
         id: sign
         run: |
           name="$(python -I .github/stored_name.py hc.jsonl "$SUBJECT" "")"
-          [ ! -e harness-config.sigstore.json ] || { echo "::error::harness-config.sigstore.json came with the checkout"; exit 1; }
+          [ ! -e harness-config.sigstore.json ] && [ ! -L harness-config.sigstore.json ] || { echo "::error::harness-config.sigstore.json came with the checkout"; exit 1; }
           folder="$(mktemp -d signed.XXXXXX)"  # for the seal alone: if a later step fails, all of it is uploaded
           echo "folder=$folder" >> "$GITHUB_OUTPUT"
           python -I -m checkseal seal-keyless \

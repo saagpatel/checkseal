@@ -105,7 +105,7 @@ jobs:
             media=("--media-type=$CS_MEDIA_TYPE")
           fi
           name="$(python -I .github/stored_name.py "$CS_STORE" "$CS_SUBJECT" "$CS_NAME")"
-          [ ! -e seal.sigstore.json ] || { echo "::error::seal.sigstore.json came with the checkout"; exit 1; }
+          [ ! -e seal.sigstore.json ] && [ ! -L seal.sigstore.json ] || { echo "::error::seal.sigstore.json came with the checkout"; exit 1; }
           folder="$(mktemp -d signed.XXXXXX)"  # for the seal alone: if a later step fails, all of it is uploaded
           echo "folder=$folder" >> "$GITHUB_OUTPUT"
           python -I -m checkseal seal-keyless \
