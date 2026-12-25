@@ -4,7 +4,7 @@
 
 **Can affect you**
 
-- Verification is stricter, in the command line tool and in the browser example. A seal is refused when its JSON has duplicate members, numbers that are not finite, or very deep nesting; when its base64 is not canonical; or when its predicate lacks a required field or has an unknown one.
+- Verification is stricter, in the command line tool and in the browser verifier. A seal is refused when its JSON has duplicate members, numbers that are not finite, or very deep nesting; when its base64 is not canonical; or when its predicate lacks a required field or has an unknown one.
 - The `keyless` extra now needs `sigstore` 4.5.1 or later, below 5. It was 3.x. The newer version drops a vulnerable dependency.
 
 **New**

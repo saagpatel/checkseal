@@ -25,8 +25,9 @@ env:
   UV_VERSION: "0.13.9"
 
 # Tests and the install check run other people's code. That code never runs on the machine
-# that builds the files or on the one that publishes them; the install check gets a copy. The build job reports the hashes of what it built as job outputs, which no
-# later job can change, and publish uploads only files that match them.
+# that builds the files or on the one that publishes them; the install check gets a copy.
+# The build job reports the hashes of what it built as job outputs, which no later job can
+# change, and publish uploads only files that match them.
 jobs:
   test:
     name: Test
