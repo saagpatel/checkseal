@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -56,7 +58,11 @@ def default_report_loader(uri: str) -> bytes:
     path = uri[len("file://") :] if uri.startswith("file://") else uri
     if path.startswith(("http://", "https://")):
         raise ProofError("remote enforced_proof fetch is not enabled in the offline verifier")
-    with open(path, "rb") as fh:
+    # Without blocking, or a named pipe that nobody writes to would hold up the verifier.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ProofError(f"{path} is not a regular file")
         return fh.read()
 
 

@@ -7,6 +7,10 @@ report whose corpus threat-class actually covers the check.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import pytest
 
 from checkseal.digest import sha256_hex
@@ -118,3 +122,12 @@ def test_malformed_proof_report_fails_closed(raw, reason):
     )
     assert not result.resolved
     assert reason in result.reason
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_proof_address_that_is_a_pipe_does_not_hold_up_the_verifier(tmp_path):
+    pipe = tmp_path / "report.json"
+    os.mkfifo(pipe)
+    code = f"from checkseal.hbresolve import default_report_loader as load; load({str(pipe)!r})"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20)
+    assert "is not a regular file" in done.stderr

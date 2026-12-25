@@ -112,7 +112,9 @@ runner, and wheel packaging.
 ### Known risks
 
 - Evidence digests are producer assertions; verification does not recompute them.
-- JSONL store writes do not lock or recover a corrupt tail.
+- JSONL store writes lock the file where the system can (not on Windows or some
+  network disks). Without a lock, a failed write can leave an incomplete line, which
+  the error names; nothing repairs it.
 - Browser checks do not establish Rekor inclusion or live Sigstore behavior.
 - Hosted receipt delivery and runtime receipts are outside this repository's
   current verification contract.
