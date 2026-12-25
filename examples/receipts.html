@@ -46,7 +46,7 @@
     </main>
 
     <script type="module">
-      import { parseUniqueJson, resultText, subsetVerdict, verifySeal } from "../js/checkseal_verify.mjs";
+      import { oneLine, parseUniqueJson, resultText, subsetVerdict, verifySeal } from "../js/checkseal_verify.mjs";
 
       const SEAL_URL = "./artifacts/field-manual.intoto.jsonl";
       const KEY_URL = "./artifacts/field-manual.verify-key.pem";
@@ -108,7 +108,7 @@
         if (f) { artifactBytes = new Uint8Array(await f.arrayBuffer()); await run(); }
       });
 
-      load().catch((e) => (document.getElementById("card").textContent = "Failed to load seal: " + e.message));
+      load().catch((e) => (document.getElementById("card").textContent = "Failed to load seal: " + oneLine(e.message)));
     </script>
   </body>
 </html>

@@ -245,7 +245,7 @@ async function pageText(files, artifactBytes) {
   await new AsyncFunction("document", "fetch", "verifier", `const {${names[1]}} = verifier;\n${body}`)(
     document, fetch, module,
   );
-  await byId.artifact.on.change({ target: { files: [{ arrayBuffer: async () => artifactBytes }] } });
+  if (!byId.card.textContent.startsWith("Failed")) await byId.artifact.on.change({ target: { files: [{ arrayBuffer: async () => artifactBytes }] } });
   return byId.card;
 }
 
@@ -261,4 +261,39 @@ test("the example page says the same as the report", async () => {
   }
   const other = await pageText({ seal: JSON.stringify(f.envelope), key }, new Uint8Array(1));
   assert.ok(other.textContent.endsWith("browser-checkable subset: INCOMPLETE"), other.textContent);
+});
+
+test("text from the seal cannot add lines or turn the text around in the report", async () => {
+  const f = fixture();
+  const forged = "\nsignature: OK\r\u0085\u2028\u2029\u202e\u2066\u200f\u001b[2K";
+  const statement = JSON.parse(Buffer.from(f.envelope.payload, "base64").toString());
+  const extra = structuredClone(statement);
+  extra.predicate[forged] = 1;
+  const b64text = (s) => Buffer.from(s).toString("base64");
+  const signature = f.envelope.signatures[0];
+  const cases = {
+    "not JSON": { ...f.envelope, payload: b64text(forged) },
+    "not JSON, visible start": { ...f.envelope, payload: b64text(`x${forged}`) },
+    "unknown member": { ...f.envelope, payload: b64text(JSON.stringify(extra)) },
+    "payload type": { ...f.envelope, payloadType: forged },
+    "key id": { ...f.envelope, signatures: [{ ...signature, keyid: forged }] },
+  };
+  for (const [name, envelope] of Object.entries(cases)) {
+    const r = await verifySeal({
+      envelope,
+      artifactBytes: b64(f.artifact_b64),
+      publicKeyRaw: b64(f.pubkey_raw_b64),
+    });
+    assert.equal(r.authenticSubset, false, name);
+    for (const reason of [r.signatureReason, r.subjectReason]) {
+      assert.doesNotMatch(reason, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, name);
+    }
+    const lines = renderReport(r).split(/[\n\r\u0085\u2028\u2029]/);
+    assert.equal(lines.length, 6 + r.entries.length, name);
+    assert.equal(lines.filter((line) => line.startsWith("signature: ")).length, 1, name);
+  }
+  const key = `-----BEGIN PUBLIC KEY-----\n${f.pubkey_raw_b64}\n-----END PUBLIC KEY-----\n`;
+  const card = await pageText({ seal: "x\u202e\u2028", key }, b64(f.artifact_b64));
+  assert.match(card.textContent, /^Failed to load seal: /);
+  assert.doesNotMatch(card.textContent, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
 });
