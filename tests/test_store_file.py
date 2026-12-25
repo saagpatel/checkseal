@@ -140,14 +140,16 @@ def test_a_store_replaced_during_the_write_is_an_error(store, tmp_path, monkeypa
 
 
 @needs_flock
-def test_a_store_that_is_replaced_every_time_is_given_up(store, tmp_path, monkeypatch):
+@pytest.mark.parametrize("what", ["read", "append"])
+def test_a_store_that_is_replaced_every_time_is_given_up(store, tmp_path, monkeypatch, what):
     def flock(_fh, _how):
         (tmp_path / "new").write_bytes((tmp_path / "store").read_bytes())
         os.replace(tmp_path / "new", tmp_path / "store")
 
     monkeypatch.setattr(files.fcntl, "flock", flock)
     with pytest.raises(OSError, match="again and again"):
-        store.append(RESULTS[1])
+        store.read() if what == "read" else store.append(RESULTS[1])
+    monkeypatch.undo()
     assert _ids(store) == [1]
 
 
@@ -263,3 +265,57 @@ def test_a_disk_that_does_not_know_fsync_can_hold_a_store(tmp_path, monkeypatch,
         with pytest.raises(OSError, match="fsync"):
             files.append_whole(str(path), lambda _before: b"row\n")
     assert path.read_bytes() == (b"row\n" if stored else b"")
+
+
+UNLOCKED, STOPS, AGAIN = "goes on without a lock", "stops", "tries again"
+
+
+@pytest.mark.parametrize("what", ["read", "append"])
+@pytest.mark.parametrize(
+    ("system", "error", "then"),
+    [
+        *[("flock", e, UNLOCKED) for e in ("ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EINVAL")],
+        *[("flock", e, AGAIN) for e in ("EINTR", "EWOULDBLOCK")],
+        *[("flock", e, STOPS) for e in ("ENOLCK", "EIO", "EBADF", "EACCES")],
+        *[("windows", e, then) for e, then in (("EINVAL", UNLOCKED), ("EBADF", STOPS), ("EIO", STOPS))],
+        *[("windows", e, AGAIN) for e in ("EINTR", "EACCES", "EDEADLK")],
+    ],
+)
+def test_what_an_error_from_the_lock_means(store, tmp_path, monkeypatch, system, error, then, what):
+    number, calls, locked = getattr(errno, error), [], []
+    if system == "flock" and files.fcntl is None:
+        pytest.skip("needs flock")
+
+    def lock(*_args):
+        calls.append(1)
+        if then != AGAIN or len(calls) == 1:
+            raise OSError(number, "from the system")
+
+    if system == "windows":
+        monkeypatch.setattr(files, "fcntl", None)
+        monkeypatch.setattr(files, "msvcrt", SimpleNamespace(locking=lock, LK_NBLCK=2, LK_UNLCK=0))
+    else:
+        monkeypatch.setattr(files.fcntl, "flock", lock)
+    real = files._lock  # noqa: SLF001
+    monkeypatch.setattr(files, "_lock", lambda *a, **k: locked.append(real(*a, **k)) or locked[-1])
+    before = (tmp_path / "store").read_bytes()
+    use = store.read if what == "read" else lambda: store.append(RESULTS[1])
+    if then == STOPS:
+        with pytest.raises(OSError, match="cannot be locked") as caught:
+            use()
+        assert caught.value.errno == number
+        assert (tmp_path / "store").read_bytes() == before
+    else:
+        use()
+        assert locked == [then == AGAIN]
+
+
+@needs_flock
+@pytest.mark.parametrize("fd", ["/dev/fd/{}", "/proc/self/fd/{}"])
+def test_an_open_file_has_no_path_to_be_replaced_at(store, tmp_path, fd):
+    with open(tmp_path / "store", "rb") as fh:
+        name = fd.format(fh.fileno())
+        if not os.path.exists(name):
+            pytest.skip("this system has no such names")
+        os.replace(tmp_path / "store", tmp_path / "moved")
+        assert _ids(JsonlSealStore(name)) == [1]

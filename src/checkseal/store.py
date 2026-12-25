@@ -87,6 +87,11 @@ def results_in(rows: Iterable[T0Record], subject_digest: str) -> list[CheckResul
     return [CheckResult(r.subject, effective_entry(r.entry, trust)) for r, trust in results]
 
 
+def reads_its_own_way(store: SealStore, base: type) -> bool:
+    """Whether a subclass, or the object itself, has replaced the ``read`` of `base`."""
+    return getattr(store.read, "__func__", None) is not vars(base)["read"]
+
+
 def readable_payload(result: CheckResult) -> str:
     """The canonical JSON to store. Raises VCRError for a result that reading or sealing would
     refuse: one such row in an append-only store would block every later seal from it."""
@@ -216,8 +221,11 @@ class JsonlSealStore(SealStore):
         """The same with the stored subjects, from one read of the file.
 
         A malformed result about another subject does not stand in the way. One whose subject
-        cannot be read could be about this one, so it raises.
+        cannot be read could be about this one, so it raises. A subclass with a ``read`` of its
+        own decides there what is stored, and with how much trust.
         """
+        if reads_its_own_way(self, JsonlSealStore):
+            return results_in(self.read(), subject_digest)
         out: list[CheckResult] = []
         for where, row in self._numbered():
             if claimed_subject(row.payload) not in (subject_digest, None):

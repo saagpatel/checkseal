@@ -6,6 +6,7 @@ Every command, every output, every other file it is given, and every way to name
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import shlex
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -372,7 +374,11 @@ def test_without_a_lock_nothing_is_cut_off_and_the_line_is_named(tmp_path, monke
     else:
         if checkseal.files.fcntl is None:
             pytest.skip("needs file locks")
-        monkeypatch.setattr(checkseal.files.fcntl, "flock", _fail)
+
+        def refuse(*_args):
+            raise OSError(errno.ENOTSUP, "no locks on this disk")
+
+        monkeypatch.setattr(checkseal.files.fcntl, "flock", refuse)
     real, calls = checkseal.files._write, []  # noqa: SLF001
 
     def add_row():
@@ -533,3 +539,42 @@ def test_a_message_that_cannot_be_shown_does_not_undo_finished_work(tmp_path, si
         with os.fdopen(read_end, "rb") as fh:
             shown = fh.read()
         assert (b"\\u65e5\\u672c" in shown) is (command in ("seal", "seal-keyless"))
+
+
+@pytest.mark.parametrize("step", ["replace", "both streams"])
+def test_a_public_seal_is_where_the_error_says(tmp_path, monkeypatch, capsys, step):
+    """Interrupted just after it took its name; or nothing can be printed, so the file has to stay."""
+    out, real = tmp_path / "out", os.replace
+
+    def then_interrupt(*args):
+        real(*args)
+        raise KeyboardInterrupt
+
+    if step == "replace":
+        monkeypatch.setattr(os, "replace", then_interrupt)
+    else:
+        monkeypatch.setattr(os, "fsync", _fail)
+        monkeypatch.setattr(sys, "stderr", None)
+        monkeypatch.setattr(sys, "stdout", SimpleNamespace(write=_fail, flush=_fail))
+    with pytest.raises((KeyboardInterrupt, OSError)):
+        checkseal.files.write_after(str(out), lambda: b"seal")
+    monkeypatch.undo()
+    [left] = tmp_path.iterdir()
+    assert left.read_bytes() == b"seal"
+    assert step == "both streams" or capsys.readouterr().err.endswith(f" {left}\n")
+
+
+@pytest.mark.parametrize(("error", "refused"), [("EACCES", False), ("EPERM", True), ("EROFS", True)])
+def test_only_a_read_only_file_can_still_be_replaced(tmp_path, monkeypatch, error, refused):
+    (tmp_path / "out").write_bytes(b"old")
+
+    def fail(*_args):
+        raise OSError(getattr(errno, error), "refused")
+
+    monkeypatch.setattr(os, "open", fail)
+    try:
+        checkseal.files.check_outputs({"--out": str(tmp_path / "out")}, {})
+    except OSError as exc:
+        assert refused and exc.errno == getattr(errno, error)
+    else:
+        assert not refused
