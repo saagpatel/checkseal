@@ -9,8 +9,10 @@ on:
 permissions:
   contents: read
 
+# One run at a time per tag. A shared group would drop a waiting release when a third
+# tag arrives.
 concurrency:
-  group: pypi-publish
+  group: pypi-publish-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -55,7 +57,9 @@ jobs:
     permissions:
       contents: read
     outputs:
-      sums: ${{ steps.sums.outputs.sums }}
+      dist: ${{ steps.sums.outputs.dist }}
+      sbom: ${{ steps.sums.outputs.sbom }}
+      sbom_sha256: ${{ steps.sums.outputs.sbom_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,9 +117,16 @@ jobs:
 
       - name: Record the hashes the later jobs must see
         id: sums
+        env:
+          SBOM: checkseal-${{ steps.version.outputs.version }}.cdx.json
         run: |
           (cd dist && sha256sum -- *) | tee supply-chain/SHA256SUMS
-          { echo "sums<<END"; cat supply-chain/SHA256SUMS; echo "END"; } >> "$GITHUB_OUTPUT"
+          sbom_sha256="$(sha256sum < "supply-chain/$SBOM" | cut -d ' ' -f 1)"
+          {
+            echo "dist<<END"; cat supply-chain/SHA256SUMS; echo "END"
+            echo "sbom=$SBOM"
+            echo "sbom_sha256=$sbom_sha256"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -144,7 +155,7 @@ jobs:
 
       - name: Check the files against the hashes from the build job
         env:
-          SUMS: ${{ needs.build.outputs.sums }}
+          SUMS: ${{ needs.build.outputs.dist }}
         run: |
           test -n "$SUMS"
           test "$(cd dist && sha256sum -- *)" = "$SUMS"
@@ -190,10 +201,18 @@ jobs:
 
       - name: Check the files against the hashes from the build job
         env:
-          SUMS: ${{ needs.build.outputs.sums }}
+          SUMS: ${{ needs.build.outputs.dist }}
         run: |
           test -n "$SUMS"
           test "$(cd dist && sha256sum -- *)" = "$SUMS"
+
+      - name: Check the SBOM against the hash from the build job
+        env:
+          SBOM: ${{ needs.build.outputs.sbom }}
+          SBOM_SHA256: ${{ needs.build.outputs.sbom_sha256 }}
+        run: |
+          test -n "$SBOM" && test -n "$SBOM_SHA256"
+          echo "$SBOM_SHA256  supply-chain/$SBOM" | sha256sum --check --strict
 
       - name: Attest SLSA build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -202,15 +221,11 @@ jobs:
           # Storage records need an organization-owned repository.
           create-storage-record: false
 
-      - name: Locate SBOM
-        id: sbom
-        run: echo "path=$(ls supply-chain/*.cdx.json)" >> "$GITHUB_OUTPUT"
-
       - name: Attest SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*
-          sbom-path: ${{ steps.sbom.outputs.path }}
+          sbom-path: supply-chain/${{ needs.build.outputs.sbom }}
           create-storage-record: false
 
   publish:
@@ -229,7 +244,7 @@ jobs:
 
       - name: Check the files against the hashes from the build job
         env:
-          SUMS: ${{ needs.build.outputs.sums }}
+          SUMS: ${{ needs.build.outputs.dist }}
         run: |
           test -n "$SUMS"
           test "$(cd dist && sha256sum -- *)" = "$SUMS"
