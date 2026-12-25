@@ -51,8 +51,9 @@ refusal, not a wrong seal.
 - `subject.kind`: `skill_bundle` (directory-shaped skill / Agent Plugin, or a skill archive) or
   `mcp_server` (`.mcpb` bundle or registry artifact).
 - `subject.digest`: computed per the profile's identity rules — the canonical content-manifest
-  sha256 for directories (NFC paths; exclude only `.DS_Store`, `.git/`, `__pycache__/`; bare
-  `.pyc` included; **symlinks are refused**, the scanner must error, not skip), or the sha256 of
+  sha256 for directories (NFC paths; exclude only `.DS_Store` and `.git/`, whose content is
+  not covered; bare `.pyc` included; **symlinks and a non-empty `__pycache__` are refused**, the
+  scanner must error, not skip), or the sha256 of
   the archive bytes for `.mcpb`/registry artifacts. The sealer recomputes this from the bundle
   and refuses on mismatch.
 - `subject.media_type`: `application/vnd.checkseal.bundle-manifest+json` for the directory form,

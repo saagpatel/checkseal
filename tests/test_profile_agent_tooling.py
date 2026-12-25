@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -273,11 +274,9 @@ def test_canonical_manifest_excludes_noise_only(tmp_path):
     root.joinpath(".DS_Store").write_bytes(b"noise")
     root.joinpath("payload.pyc").write_bytes(b"bytecode")
     root.joinpath(".git", "config").write_text("noise\n")
-    root.joinpath("__pycache__", "mod.cpython-312.pyc").write_bytes(b"noise")
 
     manifest = json.loads(canonical_manifest(root)[0])
-    # A bare .pyc is importable behavior, so it IS identity; __pycache__ is
-    # derived from sources the manifest already covers, so it is not.
+    # A bare .pyc is importable behavior, so it IS identity. An empty __pycache__ holds nothing.
     assert set(manifest) == {"SKILL.md", "README.md", "payload.pyc"}
 
 
@@ -366,14 +365,69 @@ def test_a_directory_that_cannot_be_read_is_refused(tmp_path, mode):
 
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file modes that bind")
-def test_an_excluded_directory_need_not_be_readable(tmp_path):
+def test_only_the_git_folder_need_not_be_readable(tmp_path):
     (tmp_path / "SKILL.md").write_text("skill\n")
-    cache = tmp_path / "__pycache__"
-    cache.mkdir(mode=0o000)
+    git, cache = tmp_path / ".git", tmp_path / "__pycache__"
+    git.mkdir(mode=0o000)
     try:
         assert set(json.loads(canonical_manifest(tmp_path)[0])) == {"SKILL.md"}
+        cache.mkdir(mode=0o000)  # nobody can say that it is empty
+        with pytest.raises(VCRError, match="__pycache__ could not be read"):
+            canonical_manifest(tmp_path)
     finally:
+        git.chmod(0o700)
         cache.chmod(0o700)
+
+
+COMPILED = "compiled Python files.*scripts/__pycache__.*delete that folder and scan again"
+
+
+@pytest.mark.parametrize("content", ["file", "folder"])
+def test_a_folder_with_compiled_python_is_refused(tmp_path, content):
+    """Python can run what lies in __pycache__ without looking at the source next to it."""
+    root = tmp_path / "bundle"
+    shutil.copytree(FIXTURE_BUNDLE, root)
+    before = canonical_manifest(root)
+    cache = root / "scripts" / "__pycache__"
+    cache.mkdir()
+    assert canonical_manifest(root) == before
+    (cache / "summarize.cpython-312.pyc").write_bytes(b"x") if content == "file" else (cache / "x").mkdir()
+    with pytest.raises(VCRError, match=COMPILED):
+        canonical_manifest(root)
+
+
+def test_compiled_python_that_appears_meanwhile_is_refused(tmp_path, monkeypatch):
+    root = tmp_path / "bundle"
+    shutil.copytree(FIXTURE_BUNDLE, root)
+    normalize = unicodedata.normalize
+
+    def hook(form, text):
+        (root / "scripts" / "__pycache__").mkdir(exist_ok=True)
+        (root / "scripts" / "__pycache__" / "summarize.cpython-312.pyc").write_bytes(b"x")
+        return normalize(form, text)
+
+    monkeypatch.setattr(unicodedata, "normalize", hook)
+    with pytest.raises(VCRError, match=COMPILED):
+        canonical_manifest(root)
+
+
+def test_the_digest_of_a_folder_without_compiled_python_stays_the_same(tmp_path):
+    """The value was computed with the code before that rule."""
+    root = tmp_path / "bundle"
+    for folder in (".git", "scripts", "__pycache__", "scripts/__pycache__", "empty"):
+        (root / folder).mkdir(parents=True)
+    files = {
+        "SKILL.md": "skill\n",
+        "README.md": "readme\n",
+        ".DS_Store": "noise",
+        "payload.pyc": "bytecode",
+        ".git/config": "x\n",
+        "scripts/run.py": "print(1)\n",
+        "scripts/caf\u00e9.md": "\u00e9\n",
+    }
+    for name, content in files.items():
+        (root / name).write_bytes(content.encode())
+    assert canonical_manifest(root)[1] == "635a704f9492bcd79e58559f17ff4f3767c8042c8073ef79f5708f7eb6fcf8c2"
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
@@ -483,6 +537,20 @@ def test_the_documented_folder_comparison_works(installed_skill, number, inside)
     changed = _run_documented(commands, cwd)
     assert changed.returncode == 1
     assert "VERDICT: FAIL" in changed.stdout
+
+
+@needs_sh
+@pytest.mark.parametrize(("number", "inside"), [(1, False), (2, True)])
+def test_the_documented_comparison_says_in_one_line_what_is_wrong(installed_skill, number, inside):
+    cache = installed_skill / "scripts" / "__pycache__"
+    cache.mkdir()
+    (cache / "summarize.cpython-312.pyc").write_bytes(b"x")
+    cwd = installed_skill if inside else installed_skill.parent
+    result = _run_documented(_documented_comparison(number), cwd)
+    assert result.returncode != 0
+    assert result.stdout == ""  # no verdict about a folder that was not compared
+    (line,) = result.stderr.splitlines()
+    assert re.search(COMPILED, line)
 
 
 @needs_sh

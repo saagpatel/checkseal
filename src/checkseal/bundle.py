@@ -17,8 +17,12 @@ Unlike a harness config (where docs are excluded from identity), NOTHING
 human-readable is excluded here beyond filesystem noise: every file in a skill
 bundle is model-readable behavior — a README is prompt-injectable content — so
 docs are identity. For the same reason a bare ``.pyc`` is identity (it is
-importable behavior); only ``__pycache__/`` is excluded, because its contents
-are derived from sources the manifest already covers.
+importable behavior). A ``__pycache__`` folder with anything in it is REFUSED:
+Python can run what lies there without comparing it with the source, and its
+content differs between machines, so it can be neither left out nor covered.
+
+What is in ``.git/`` and ``.DS_Store`` is NOT covered. It can change without
+changing the digest, so do not read the digest as a statement about it.
 
 Symlinks are REFUSED in v0.1, fail-closed: a symlinked directory is invisible
 to a naive walk (content the model can reach would be absent from identity),
@@ -37,10 +41,11 @@ from pathlib import Path
 from .digest import canonical_bytes, sha256_file, sha256_hex
 from .model import VCRError
 
-# Filesystem noise only. Deliberately NOT excluded: README/docs and bare .pyc
+# Not covered by the digest. Deliberately NOT excluded: README/docs and bare .pyc
 # files (see module doc).
 _EXCLUDE_NAMES = {".DS_Store"}
-_EXCLUDE_DIRS = {".git", "__pycache__"}
+_EXCLUDE_DIRS = {".git"}
+_COMPILED_DIR = "__pycache__"  # refused unless empty
 
 # Never follow a link that took a file's place, nor wait for a pipe that did.
 _OPEN_FLAGS = (
@@ -65,11 +70,16 @@ def _content_files(base: Path) -> dict[Path, _State]:
     pending = [base]
     while pending:
         directory = pending.pop()
+        rel = directory.relative_to(base).as_posix()
         try:
             found = [(path, path.lstat()) for path in sorted(directory.iterdir())]
         except OSError as exc:
-            rel = directory.relative_to(base).as_posix()
             raise VCRError(f"bundle directory {rel} could not be read: {exc}") from exc
+        if found and directory.name == _COMPILED_DIR and directory != base:
+            raise VCRError(
+                f"bundle contains compiled Python files in {rel!r}, which can run although "
+                "the manifest does not cover them; delete that folder and scan again"
+            )
         for path, st in found:
             mode = st.st_mode
             rel = path.relative_to(base).as_posix()

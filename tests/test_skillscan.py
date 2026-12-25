@@ -259,3 +259,28 @@ def test_an_archive_cannot_pass_as_a_manifest_in_another_spelling(tmp_path, chan
     }
     with pytest.raises(VCRError, match="media"):
         seed_from_report(make_report(subject=subject), mcpb)
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_cli_refuses_compiled_python_in_one_line_and_leaves_nothing(tmp_path, capsys, local_signer, signed):
+    import shutil
+
+    from checkseal.__main__ import main
+    from checkseal.sign.local import write_private_pem
+
+    skill, report = tmp_path / "skill", tmp_path / "report.json"
+    shutil.copytree(FIXTURE_BUNDLE, skill)
+    (skill / "scripts" / "__pycache__").mkdir()
+    (skill / "scripts" / "__pycache__" / "summarize.cpython-312.pyc").write_bytes(b"x")
+    report.write_bytes(make_report())
+    out = tmp_path / "out"
+    out.mkdir()
+    command = ["seal-skillscan", "--report", str(report), "--bundle", str(skill)]
+    command += ["--store", str(out / "t0.jsonl"), "--manifest-out", str(out / "manifest.json")]
+    if signed:
+        write_private_pem(local_signer, str(tmp_path / "k.pem"))
+        command += ["--key", str(tmp_path / "k.pem"), "--out", str(out / "seal")]
+    assert main(command) == 2
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "scripts/__pycache__" in line and "delete that folder and scan again" in line
+    assert not list(out.iterdir())
