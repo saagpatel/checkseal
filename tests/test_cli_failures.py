@@ -7,6 +7,7 @@ import pytest
 from checkseal.__main__ import main
 from checkseal.model import Enforced, VCRError
 from checkseal.sign.local import write_public_pem
+from checkseal.verify import load_envelope
 from conftest import make_entry, make_subject, write_hb_report
 from test_end_to_end import _seal_two_checks
 from test_skillscan import FIXTURE_BUNDLE, make_report
@@ -133,3 +134,14 @@ def test_the_store_refuses_a_result_it_could_not_read_back(tmp_path):
         with pytest.raises(VCRError):
             JsonlSealStore(str(store)).append(result)
     assert not store.exists()
+
+
+@pytest.mark.parametrize("line", ["{}", "[]"])
+def test_a_broken_store_prints_one_line_and_exits_2(tmp_path, capsys, line):
+    store, artifact = tmp_path / "t0.jsonl", tmp_path / "a"
+    store.write_text(line + "\n")
+    artifact.write_bytes(b"body")
+    command = ["seal", "--store", str(store), "--subject", str(artifact), "--name", "n", "--key", "missing"]
+    assert main([*command, "--out", str(tmp_path / "s")]) == 2
+    error = capsys.readouterr().err
+    assert error.count("\n") == 1 and "line 1" in error

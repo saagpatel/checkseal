@@ -148,3 +148,14 @@ def test_a_stored_row_with_a_repeated_member_is_refused(tmp_path):
     path.write_text(twice)
     with pytest.raises(VCRError, match="duplicate"):
         store.read_for_subject(subject.digest)
+
+
+@pytest.mark.parametrize("line", ["{}", "[]", "1", "null", '{"id":null}', "{", "\\ud800"])
+def test_a_broken_store_line_is_named(tmp_path, line):
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    store.append(CheckResult(make_subject(), make_entry()))
+    with open(path, "a") as fh:
+        fh.write(line + "\n")
+    with pytest.raises(VCRError, match="line 2"):
+        store.read()

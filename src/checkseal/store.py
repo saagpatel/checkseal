@@ -94,6 +94,23 @@ class SealStore(Protocol):
         ...
 
 
+def _read_row(line: str, where: str) -> T0Record:
+    try:
+        d = loads_unique_json(line)
+        _require(isinstance(d, dict), "must be an object")
+        return T0Record(
+            id=int(d["id"]),
+            payload=str(d["payload"]),
+            source_trust=Authority(str(d["source_trust"])),
+            durable=bool(d["durable"]),
+            created_at=str(d["created_at"]),
+        )
+    except KeyError as exc:
+        raise VCRError(f"{where} is not a store record: missing member {exc}") from exc
+    except (ValueError, TypeError) as exc:
+        raise VCRError(f"{where} is not a store record: {exc}") from exc
+
+
 class JsonlSealStore(SealStore):
     """A single-file append-only JSONL store. stdlib only."""
 
@@ -118,20 +135,9 @@ class JsonlSealStore(SealStore):
         rows: list[T0Record] = []
         try:
             with open(self._path, encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    d: dict[str, Any] = loads_unique_json(line)
-                    rows.append(
-                        T0Record(
-                            id=int(d["id"]),
-                            payload=str(d["payload"]),
-                            source_trust=Authority(str(d["source_trust"])),
-                            durable=bool(d["durable"]),
-                            created_at=str(d["created_at"]),
-                        )
-                    )
+                for number, line in enumerate(fh, 1):
+                    if line.strip():
+                        rows.append(_read_row(line, f"{self._path} line {number}"))
         except FileNotFoundError:
             return []
         return rows
