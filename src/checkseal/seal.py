@@ -18,7 +18,7 @@ from .model import Predicate, Subject, VCRError
 from .profile import validate_n1_profile
 from .sign.base import Signer, SigningTier
 from .statement import build_statement, parse_statement, statement_bytes
-from .store import SealStore
+from .store import SealStore, claimed_subject
 
 
 def assemble(store: SealStore, subject: Subject) -> Predicate:
@@ -31,16 +31,18 @@ def assemble(store: SealStore, subject: Subject) -> Predicate:
     entries = store.read_for_subject(subject.digest)
     if not entries:
         raise VCRError(f"no stored check-results for subject digest {subject.digest[:12]}...")
-    for row in store.read():
-        stored = row.result().subject
-        if stored.digest == subject.digest and (stored.kind, stored.media_type) != (
-            subject.kind,
-            subject.media_type,
-        ):
-            raise VCRError(
-                f"the checks were stored for {_kind_and_type(stored)}, "
-                f"but the seal is asked for {_kind_and_type(subject)}"
-            )
+    rows = [row for row in store.read() if claimed_subject(row.payload) == subject.digest]
+    stored = sorted({_kind_and_type(row.result().subject) for row in rows})
+    if len(stored) > 1:
+        raise VCRError(
+            f"the store holds checks for this file under more than one kind or media type "
+            f"({'; '.join(stored)}), and one seal carries one; put the checks to seal in a new store, "
+            "all with the same kind and media type"
+        )
+    if stored and stored != [_kind_and_type(subject)]:
+        raise VCRError(
+            f"the checks were stored for {stored[0]}, but the seal is asked for {_kind_and_type(subject)}"
+        )
     return Predicate(subject=subject, checks=entries)
 
 

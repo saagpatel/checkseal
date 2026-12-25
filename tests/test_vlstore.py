@@ -208,3 +208,68 @@ def test_a_check_result_with_an_unreadable_subject_is_an_error(tmp_path, digest)
         ledger.write(json.dumps(broken), source_trust=Trust.AGENT, durable=True)
     with pytest.raises(VCRError, match="record 2"):
         vl.read_for_subject("aa" * 32)
+
+
+def _failing_row(damage: str) -> str:
+    """A failed check about subject aa…, damaged so that it is no longer a check result."""
+    row = _result("aa" * 32).to_jsonable()
+    row["check_entry"]["verdict"]["result"] = "fail"
+    text = canonical_bytes(row).decode()
+    if damage == "cut off":
+        return text[:-10]
+    if damage == "cut off before the subject":
+        return text[: text.index('"subject"')]
+    if damage == "byte order mark":
+        return "\ufeff" + text
+    if damage == "nested too deeply":
+        return text[:-1] + ',"more":' + "[" * 100 + "]" * 100 + "}"
+    if damage == "nested far too deeply":
+        return text[:-1] + ',"more":' + "[" * 200_000 + "]" * 200_000 + "}"
+    if damage == "check_entry misspelled":
+        return text.replace('"check_entry"', '"check_entri"')
+    if damage == "subject misspelled":
+        return text.replace('"subject"', '"subjekt"')
+    assert damage == "subject twice"
+    return text[:-1] + ',"subject":' + json.dumps(_result("bb" * 32).subject.to_jsonable()) + "}"
+
+
+DAMAGES = [
+    "cut off",
+    "cut off before the subject",
+    "byte order mark",
+    "nested too deeply",
+    "nested far too deeply",
+    "check_entry misspelled",
+    "subject misspelled",
+    "subject twice",
+]
+
+
+@pytest.mark.parametrize("damage", DAMAGES)
+def test_a_damaged_failure_never_vanishes(tmp_path, damage):
+    from verification_ledger.ledger import Ledger
+    from verification_ledger.model import Trust
+
+    db = str(tmp_path / "vl.db")
+    vl = VerificationLedgerSealStore(db)
+    vl.append(_result("aa" * 32))
+    with Ledger(db) as ledger:
+        ledger.write(_failing_row(damage), source_trust=Trust.AGENT, durable=True)
+    with pytest.raises(VCRError, match="record 2"):
+        vl.read_for_subject("aa" * 32)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ["", "plain words", "{cut", "[1]", '{"subject": "a mail"}', json.dumps({"note": "sealed " + "aa" * 32})],
+)
+def test_records_of_other_producers_do_not_stop_sealing(tmp_path, payload):
+    from verification_ledger.ledger import Ledger
+    from verification_ledger.model import Trust
+
+    db = str(tmp_path / "vl.db")
+    vl = VerificationLedgerSealStore(db)
+    vl.append(_result("aa" * 32))
+    with Ledger(db) as ledger:
+        ledger.write(payload, source_trust=Trust.AGENT, durable=True)
+    assert len(vl.read_for_subject("aa" * 32)) == 1

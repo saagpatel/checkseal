@@ -17,13 +17,18 @@ extra and only *using* the store raises a helpful error.
 from __future__ import annotations
 
 import importlib
-import json
-import re
 from typing import Any
 
 from .json_utils import loads_unique_json
 from .model import Authority, CheckEntry, VCRError
-from .store import CheckResult, SealStore, T0Record, effective_entry, readable_payload
+from .store import (
+    CheckResult,
+    SealStore,
+    T0Record,
+    claimed_subject,
+    effective_entry,
+    readable_payload,
+)
 
 
 def _load_vl() -> tuple[Any, Any]:
@@ -90,12 +95,12 @@ class VerificationLedgerSealStore(SealStore):
         """The entries to seal for one subject (many checks / one subject).
 
         The ledger's trust limits what a payload claims about itself (``effective_entry``).
-        A malformed check result about this subject raises: leaving it out could hide a
-        failed check. One that is clearly about another subject does not stand in the way.
+        A record that is or could be a malformed check result about this subject raises:
+        leaving it out could hide a failed check. See ``_may_be_about``.
         """
         out: list[CheckEntry] = []
         for record in self._rows():
-            if _claimed_subject(record.payload) not in (subject_digest, ""):
+            if not _may_be_about(record.payload, subject_digest):
                 continue
             try:
                 result = CheckResult.from_jsonable(loads_unique_json(record.payload))
@@ -105,20 +110,18 @@ class VerificationLedgerSealStore(SealStore):
         return out
 
 
-def _claimed_subject(payload: str) -> str | None:
-    """The subject digest a CheckSeal check result names; None for any other record.
+def _may_be_about(payload: str, subject_digest: str) -> bool:
+    """Whether a ledger record is, or could be, a check result about this subject.
 
-    "" stands for a check result whose digest cannot be read, so it could be about any subject.
+    A shared ledger also holds other producers' records. A record that is readable JSON tells
+    which it is. One that is not (cut off, a member twice, nested too deeply) counts when its
+    text mentions the subject's digest or "check_entry": it could hide a failed check.
     """
+    claimed = claimed_subject(payload)
+    if claimed is not None:
+        return claimed == subject_digest
     try:
-        row = json.loads(payload)
+        row = loads_unique_json(payload)
     except (ValueError, RecursionError):
-        return None
-    if not isinstance(row, dict) or "check_entry" not in row:
-        return None
-    subject = row.get("subject")
-    digest = subject.get("digest") if isinstance(subject, dict) else None
-    value = digest.get("sha256") if isinstance(digest, dict) else None
-    # Tolerant on purpose: a misspelled digest must reach the strict parser, not be skipped.
-    value = value.strip().lower() if isinstance(value, str) else ""
-    return value if re.fullmatch(r"[0-9a-f]{64}", value) else ""
+        return subject_digest in payload.lower() or "check_entry" in payload
+    return isinstance(row, dict) and "check_entry" in row

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
@@ -85,6 +86,19 @@ def readable_payload(result: CheckResult) -> str:
     return payload
 
 
+def claimed_subject(payload: str) -> str | None:
+    """The subject digest a stored result names, or None when that cannot be read."""
+    try:
+        node = loads_unique_json(payload)
+    except (ValueError, RecursionError):
+        return None
+    for name in ("subject", "digest", "sha256"):
+        node = node.get(name) if isinstance(node, dict) else None
+    # Tolerant on purpose: a digest in capitals must reach the strict parser, not be skipped.
+    value = node.strip().lower() if isinstance(node, str) else ""
+    return value if re.fullmatch(r"[0-9a-f]{64}", value) else None
+
+
 @runtime_checkable
 class SealStore(Protocol):
     def append(self, result: CheckResult, *, durable: bool = True) -> int: ...
@@ -138,30 +152,41 @@ class JsonlSealStore(SealStore):
             fh.write(line)
         return rid
 
-    def read(self) -> list[T0Record]:
-        rows: list[T0Record] = []
+    def _numbered(self) -> list[tuple[str, T0Record]]:
+        """Every row, with the place to name in an error."""
+        rows: list[tuple[str, T0Record]] = []
         try:
             with open(self._path, encoding="utf-8") as fh:
                 for number, line in enumerate(fh, 1):
                     if line.strip():
-                        rows.append(_read_row(line, f"{self._path} line {number}"))
+                        where = f"{self._path} line {number}"
+                        rows.append((where, _read_row(line, where)))
         except FileNotFoundError:
             return []
         return rows
 
+    def read(self) -> list[T0Record]:
+        return [row for _where, row in self._numbered()]
+
     def read_for_subject(self, subject_digest: str) -> list[CheckEntry]:
-        """Every check entry whose subject digest matches (many checks / one subject)."""
+        """Every check entry whose subject digest matches (many checks / one subject).
+
+        A malformed result about another subject does not stand in the way. One whose subject
+        cannot be read could be about this one, so it raises.
+        """
         out: list[CheckEntry] = []
-        for row in self.read():
-            res = row.result()  # parse each row once
-            if res.subject.digest != subject_digest:
+        for where, row in self._numbered():
+            if claimed_subject(row.payload) not in (subject_digest, None):
                 continue
+            try:
+                res = row.result()
+            except ValueError as exc:
+                raise VCRError(f"{where} holds a malformed check result: {exc}") from exc
             # This store writes both from the same value, so a difference means an edited file.
             claimed = res.entry.provenance.authority
             if row.source_trust is not claimed:
                 raise VCRError(
-                    f"store record {row.id} is marked {row.source_trust.value!r}, "
-                    f"but its result claims {claimed.value!r}"
+                    f"{where} is marked {row.source_trust.value!r}, but its result claims {claimed.value!r}"
                 )
             out.append(res.entry)
         return out
