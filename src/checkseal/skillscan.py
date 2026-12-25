@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from .bundle import archive_digest, canonical_manifest
 from .digest import sha256_hex
+from .json_utils import loads_unique_json
 from .model import (
     Authority,
     Check,
@@ -58,8 +59,8 @@ class SkillscanSeed:
 def parse_report(report_bytes: bytes) -> dict[str, Any]:
     """Structurally validate the untrusted report JSON. Raises VCRError."""
     try:
-        d = json.loads(report_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        d = loads_unique_json(report_bytes)
+    except (VCRError, json.JSONDecodeError) as exc:
         raise VCRError(f"skillscan report is not valid UTF-8 JSON: {exc}") from exc
     _require(isinstance(d, dict), "skillscan report: must be an object")
     assert isinstance(d, dict)
@@ -84,7 +85,25 @@ def parse_report(report_bytes: bytes) -> dict[str, Any]:
             result in _RESULTS,
             f"report check.result: {result!r} not in pass/fail/error (skip and n/a are not emittable)",
         )
+        _require_consistent_findings(c, result)
     return cast(dict[str, Any], d)
+
+
+def _require_consistent_findings(check: dict[str, Any], result: str) -> None:
+    """The contract's meaning of a result: pass = no findings, fail = at least one."""
+    ctx = f"report check {check['id']!r}"
+    findings = check.get("findings")
+    _require(
+        isinstance(findings, int) and not isinstance(findings, bool) and findings >= 0,
+        f"{ctx}: findings must be a non-negative integer",
+    )
+    # On an error `detail` holds the reason, so only a pass must have none.
+    if result == "pass":
+        _require(
+            findings == 0 and not check.get("detail"), f"{ctx}: result 'pass' contradicts its own findings"
+        )
+    if result == "fail":
+        _require(findings != 0, f"{ctx}: result 'fail' contradicts its own findings (none)")
 
 
 def derive_subject(report: dict[str, Any], bundle_path: str | Path) -> tuple[Subject, bytes | None]:

@@ -165,3 +165,57 @@ def test_archive_form_seeds_and_validates(tmp_path):
     seed = seed_from_report(report, mcpb)
     validate_agent_tooling_profile(seed.predicate, public=False)
     assert seed.manifest_bytes is None  # archives have no manifest form
+
+
+def _one_check(**fields: object) -> bytes:
+    check: dict[str, object] = {
+        "id": "scan/injection-patterns",
+        "result": "pass",
+        "findings": 0,
+        "detail": [],
+    }
+    check.update(fields)
+    return make_report(checks=[{k: v for k, v in check.items() if v is not ABSENT}])
+
+
+ABSENT = object()
+A_FINDING = {"rule_id": "SKILL001", "path": "SKILL.md", "line": 1, "excerpt": "ignore previous"}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"result": "pass", "findings": 2},
+        {"result": "pass", "findings": 0, "detail": [A_FINDING]},
+        {"result": "fail", "findings": 0},
+    ],
+)
+def test_a_result_that_contradicts_its_own_findings_is_refused(fields):
+    with pytest.raises(VCRError, match="contradicts"):
+        seed_from_report(_one_check(**fields), FIXTURE_BUNDLE)
+
+
+@pytest.mark.parametrize("findings", [ABSENT, None, True, False, -1, 0.0, "0"])
+@pytest.mark.parametrize("result", ["pass", "fail", "error"])
+def test_findings_must_be_a_count(result, findings):
+    with pytest.raises(VCRError, match="findings"):
+        seed_from_report(_one_check(result=result, findings=findings), FIXTURE_BUNDLE)
+
+
+@pytest.mark.parametrize(
+    ("fields", "result"),
+    [
+        ({"result": "fail", "findings": 1, "detail": [A_FINDING]}, "fail"),
+        # The scanner itself failed: it counted nothing, and `detail` says why.
+        ({"result": "error", "findings": 0, "detail": [{**A_FINDING, "excerpt": "timed out"}]}, "error"),
+    ],
+)
+def test_consistent_failures_and_scanner_errors_are_kept(fields, result):
+    seed = seed_from_report(_one_check(**fields), FIXTURE_BUNDLE)
+    assert seed.predicate.checks[0].verdict.result == result
+
+
+def test_a_report_that_gives_a_result_twice_is_refused():
+    raw = _one_check().replace(b'"result": "pass"', b'"result": "fail", "result": "pass"')
+    with pytest.raises(VCRError, match="duplicate"):
+        seed_from_report(raw, FIXTURE_BUNDLE)

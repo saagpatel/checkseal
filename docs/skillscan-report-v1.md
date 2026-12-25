@@ -47,6 +47,7 @@ refusal, not a wrong seal.
 
 ## Field rules
 
+- The JSON is read strictly: no member may appear twice, and nesting stops at 64 levels.
 - `subject.kind`: `skill_bundle` (directory-shaped skill / Agent Plugin, or a skill archive) or
   `mcp_server` (`.mcpb` bundle or registry artifact).
 - `subject.digest`: computed per the profile's identity rules — the canonical content-manifest
@@ -64,6 +65,9 @@ refusal, not a wrong seal.
   `checks` (never emitted as skip/n-a).
 - `check.result`: `pass` (ran, zero findings), `fail` (ran, findings > 0), `error` (the scanner
   itself failed on this check; `detail` carries the reason). Nothing else.
+- `check.findings`: a whole number, 0 or more, always present. The sealer refuses the whole report
+  when it contradicts the result: a `pass` with findings or a non-empty `detail`, or a `fail`
+  with 0 findings.
 - `check.detail`: machine-readable findings (`rule_id`, `path`, optional `line`/`excerpt`).
   Detail is scanner-facing diagnostics; the seal carries only the report digest as evidence.
 
