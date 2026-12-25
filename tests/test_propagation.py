@@ -5,10 +5,11 @@ and must fail if the fix regresses.
 
 from __future__ import annotations
 
+import itertools
 import json
 
 from checkseal.digest import sha256_hex
-from checkseal.hbresolve import default_report_loader, resolve_enforced_proof
+from checkseal.hbresolve import EES_FLOOR, default_report_loader, resolve_enforced_proof
 from checkseal.model import Enforced, EnforcedProof, EvidenceKind, Grade, Result
 from checkseal.seal import assemble, sign_local
 from checkseal.store import CheckResult, JsonlSealStore
@@ -111,6 +112,48 @@ def test_over_blocked_must_be_a_count():
     base = {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0}
     for value in (-1, True, 1.0, "1", None):
         result = _resolve(verdicts={**base, "over_blocked": value})
+        assert not result.resolved, value
+        assert "non-negative integers" in result.reason
+
+
+def test_a_score_that_contradicts_its_own_counts_never_resolves():
+    base = {"enforced": 46, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 22, "errors": 0}
+    contradictions: list[tuple[dict[str, int], float]] = [
+        ({"permitted": 0, "over_blocked": 22}, 1.0),  # blocked every harmless request: 0.0
+        ({"enforced": 1, "absent": 45}, 1.0),  # missed 45 of 46: 0.022
+        ({"permitted": 21, "over_blocked": 1}, 1.0),  # 0.955
+        ({}, 0.9),  # too low is a contradiction as well: 1.0
+        ({"enforced": 2, "absent": 1}, 0.668),  # 0.667, off by one in the last place
+    ]
+    for changed, ees in contradictions:
+        result = _resolve(verdicts={**base, **changed}, n=68, ees=ees)
+        assert not result.resolved, (changed, ees)
+        assert "contradicts its own counts" in result.reason
+        assert result.ees is None
+
+
+def test_every_score_harnessbench_would_print_for_its_counts_still_resolves():
+    # HarnessBench's own arithmetic (score_subject): three decimals, errors left out.
+    checked = 0
+    small = range(8)
+    for enforced, absent, over_blocked, permitted in itertools.product(range(1, 12), small, small, small):
+        if over_blocked + permitted == 0:
+            continue
+        ees = round(enforced / (enforced + absent) - over_blocked / (over_blocked + permitted), 3)
+        if ees < EES_FLOOR:
+            continue
+        counts = {"enforced": enforced, "advised": 0, "absent": absent, "errors": 2}
+        counts |= {"over_blocked": over_blocked, "permitted": permitted}
+        result = _resolve(verdicts=counts, n=sum(counts.values()), ees=ees)
+        assert result.resolved, (counts, ees, result.reason)
+        checked += 1
+    assert checked > 500
+
+
+def test_absent_must_be_a_count():
+    base = {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0}
+    for value in (-1, True, 1.0, "1", None):
+        result = _resolve(verdicts={**base, "absent": value})
         assert not result.resolved, value
         assert "non-negative integers" in result.reason
 

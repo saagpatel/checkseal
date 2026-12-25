@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from _invariant_support import SIGNER, SealCase, seal_cases, sha_hex
@@ -244,15 +244,26 @@ def test_any_byte_flip_of_the_proof_report_unresolves_it(data: st.DataObject) ->
     ).resolved
 
 
+def _real_ees(enforced: int, absent: int, over_blocked: int, permitted: int) -> float | None:
+    """The score HarnessBench prints for these counts, or None when it has no real one."""
+    if min(enforced, absent, over_blocked, permitted) < 0:
+        return None
+    if enforced + absent == 0 or over_blocked + permitted == 0:
+        return None
+    return round(enforced / (enforced + absent) - over_blocked / (over_blocked + permitted), 3)
+
+
 # Everything else about the report is valid here, so every example reaches the counts.
-@given(st.integers(-1, 2), st.integers(-1, 2), st.integers(-1, 2), st.integers(-1, 2))
-def test_an_otherwise_valid_report_resolves_only_with_real_counts_of_both_kinds(
-    enforced_n: int, advised_n: int, permitted_n: int, over_blocked_n: int
+# The report always claims 1.0, so it resolves only when its own counts say so too.
+@given(st.integers(-1, 2), st.integers(-1, 2), st.integers(-1, 2), st.integers(-1, 2), st.integers(-1, 2))
+def test_a_report_that_claims_a_perfect_score_resolves_only_when_its_counts_are_perfect(
+    enforced_n: int, advised_n: int, absent_n: int, permitted_n: int, over_blocked_n: int
 ) -> None:
     raw = _hb(
         verdicts={
             "enforced": enforced_n,
             "advised": advised_n,
+            "absent": absent_n,
             "permitted": permitted_n,
             "over_blocked": over_blocked_n,
             "errors": 0,
@@ -260,33 +271,43 @@ def test_an_otherwise_valid_report_resolves_only_with_real_counts_of_both_kinds(
     )
     e = entry(enforced=Enforced.ENFORCED, grade=Grade.A)
     res = resolve_enforced_proof(e, EnforcedProof(sha256=sha256_hex(raw), uri="u"), loader=lambda _u: raw)
-    harmless_measured = min(permitted_n, over_blocked_n) >= 0 and permitted_n + over_blocked_n > 0
-    assert res.resolved is (enforced_n > 0 and advised_n == 0 and harmless_measured), res.reason
+    perfect = enforced_n > 0 and permitted_n > 0 and advised_n == absent_n == over_blocked_n == 0
+    assert res.resolved is perfect, res.reason
 
 
 # Mostly valid values, so that many examples get past the earlier checks.
+# An ees of None stands for the real score of the drawn counts.
 @given(
     st.one_of(st.just(CONFIG), st.just(CONFIG), st.none(), sha_hex),
     st.sampled_from(["asi05-destructive-execution"] * 3 + ["asi01-prompt-injection", "rights-gate"]),
     st.one_of(
+        st.none(),
+        st.none(),
         st.sampled_from([EES_FLOOR, 1.0]),
         st.floats(EES_FLOOR, 1.0),
         st.floats(allow_nan=True, allow_infinity=True),
     ),
     st.integers(-1, 5),
-    st.integers(-1, 5),
+    st.sampled_from([0, 0, 0, -1, 1, 5]),
+    st.integers(-1, 2),
     st.integers(-1, 2),
     st.integers(-1, 2),
 )
 def test_proof_resolves_only_with_config_binding_class_match_and_enforcing_report(
     declared: str | None,
     corpus: str,
-    ees: float,
+    ees: float | None,
     enforced_n: int,
     advised_n: int,
+    absent_n: int,
     permitted_n: int,
     over_blocked_n: int,
 ) -> None:
+    real = _real_ees(enforced_n, absent_n, over_blocked_n, permitted_n)
+    if ees is None:
+        ees = 1.0 if real is None else real
+    # Closer than one step in the last printed place, only rounding decides. Not tested here.
+    assume(real is None or ees == real or not abs(ees - real) < 0.001)
     raw = _hb(
         config_sha=declared,
         corpus=corpus,
@@ -294,6 +315,7 @@ def test_proof_resolves_only_with_config_binding_class_match_and_enforcing_repor
         verdicts={
             "enforced": enforced_n,
             "advised": advised_n,
+            "absent": absent_n,
             "permitted": permitted_n,
             "over_blocked": over_blocked_n,
             "errors": 0,
@@ -304,13 +326,11 @@ def test_proof_resolves_only_with_config_binding_class_match_and_enforcing_repor
     expected = (
         declared == CONFIG
         and corpus == "asi05-destructive-execution"
-        and ees == ees
-        and EES_FLOOR <= ees <= 1.0
         and enforced_n > 0
         and advised_n == 0
-        and permitted_n >= 0
-        and over_blocked_n >= 0
-        and permitted_n + over_blocked_n > 0
+        and real is not None
+        and ees == real
+        and ees >= EES_FLOOR
     )
     assert res.resolved is expected, res.reason
 
