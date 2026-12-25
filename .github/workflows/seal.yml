@@ -24,7 +24,7 @@ on:
         description: "Subject media type. Required for skill_bundle and mcp_server"
         default: ""
       proof_root:
-        description: "For enforced checks: folder in this repository that holds their HarnessBench reports"
+        description: "For enforced checks: the folder that the proof paths in the store are relative to. Use . for paths from the repository root"
         default: ""
 
 permissions:
@@ -44,9 +44,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install checkseal with the keyless extra
-        run: pip install ".[keyless]"
-      # Signing leaves a public, permanent log entry, so a wrong folder has to stop the run first.
-      - name: Produce the T2 keyless seal
+        run: pip install ".[sign,keyless]"
+      # Signing leaves a public, permanent log entry, so whatever can be checked is checked first:
+      # the same seal, signed with a throwaway key, must pass the check that the public one gets
+      # below. The key stays outside the workspace and is deleted when this step ends.
+      - name: Try the seal with a throwaway key
         env:
           # Pass dispatch inputs through the environment (never interpolate
           # untrusted values directly into the shell command).
@@ -57,13 +59,43 @@ jobs:
           CS_MEDIA_TYPE: ${{ inputs.media_type }}
           CS_PROOF_ROOT: ${{ inputs.proof_root }}
         run: |
+          proof=()
           if [ -n "$CS_PROOF_ROOT" ]; then
             root="$(cd -- "$CS_PROOF_ROOT" && pwd -P)"
             case "$root/" in
               "$(pwd -P)"/*) ;;
               *) echo "::error::proof_root is outside the repository"; exit 1 ;;
             esac
+            proof=(--proof-root "$root")
           fi
+          media=()
+          if [ -n "$CS_MEDIA_TYPE" ]; then
+            media=("--media-type=$CS_MEDIA_TYPE")
+          fi
+          trial="$(mktemp -d "${RUNNER_TEMP:?}/checkseal-trial.XXXXXX")"
+          trap 'rm -rf -- "$trial"' EXIT
+          python -m checkseal keygen --out "$trial/key.pem" --pub "$trial/pub.pem"
+          python -m checkseal seal \
+            --store "$CS_STORE" \
+            --subject "$CS_SUBJECT" \
+            --name "$CS_NAME" \
+            --kind "$CS_KIND" \
+            "${media[@]}" \
+            --key "$trial/key.pem" \
+            --out "$trial/seal.intoto.jsonl"
+          python -m checkseal verify "$trial/seal.intoto.jsonl" \
+            --subject "$CS_SUBJECT" \
+            --pubkey "$trial/pub.pem" \
+            --authentic-only \
+            "${proof[@]}"
+      - name: Produce the T2 keyless seal
+        env:
+          CS_STORE: ${{ inputs.store }}
+          CS_SUBJECT: ${{ inputs.subject }}
+          CS_NAME: ${{ inputs.name }}
+          CS_KIND: ${{ inputs.kind }}
+          CS_MEDIA_TYPE: ${{ inputs.media_type }}
+        run: |
           media=()
           if [ -n "$CS_MEDIA_TYPE" ]; then
             media=("--media-type=$CS_MEDIA_TYPE")
