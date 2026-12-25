@@ -139,10 +139,10 @@ run()
     [("seal_operant_j_run.py", 2500), ("seal_harness_config.py", 500), ("seal_field_manual.py", 1000)],
 )
 def test_a_store_is_there_whole_or_not_at_all(tmp_path, example, limit):
-    arguments = _arguments(tmp_path, example) + ["--store", "store"]
-    if example == "seal_field_manual.py":
-        write_private_pem(LocalKeySigner.generate(), str(tmp_path / "k"))
-        arguments += ["--key", "k", "--out", "out"]
+    arguments = _arguments(tmp_path, example) + ["--store", "store", "--key", "k", "--out", "out"]
+    write_private_pem(LocalKeySigner.generate(), str(tmp_path / "k"))
+    (tmp_path / "other").write_text("must stay")
+    (tmp_path / "out").symlink_to("other")
     before = sorted(tmp_path.iterdir())
 
     def run(limit: int) -> int:
@@ -156,5 +156,8 @@ def test_a_store_is_there_whole_or_not_at_all(tmp_path, example, limit):
     assert run(10**6) == 0
     first = (tmp_path / "store").read_bytes()
     assert len(first) > limit  # so the limit did cut it off before
+    # The seal is a new file that takes the name, so nothing is ever half overwritten.
+    assert not (tmp_path / "out").is_symlink() and "payload" in (tmp_path / "out").read_text()
+    assert (tmp_path / "other").read_text() == "must stay"
     assert run(10**6) != 0  # a second run neither replaces the store nor adds to it
     assert (tmp_path / "store").read_bytes() == first
