@@ -507,3 +507,29 @@ def test_a_store_that_is_a_scanned_file_under_another_name_is_refused(tmp_path, 
     before = _snapshot(tmp_path)
     assert main(_command("seal-skillscan", files)) == 2
     assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("output", ["cp1252", "gone"])
+@pytest.mark.parametrize("command", list(WRITES))
+def test_a_message_that_cannot_be_shown_does_not_undo_finished_work(tmp_path, signed, command, output):
+    files = _files(tmp_path, command)
+    code = (  # in a process of its own, because the end of the process writes too
+        "import sys, checkseal.seal as s; from checkseal.sign.base import SigningTier; "
+        "s.sign_keyless = lambda *a, **k: s.Seal(tier=SigningTier.T2, statement={}, bundle_json='{}'); "
+        "from checkseal.__main__ import main; sys.exit(main(sys.argv[1:]))"
+    )
+    words = [w.replace("--name=n", "--name=日本") for w in _command(command, files)]
+    read_end, write_end = os.pipe()
+    if output == "gone":
+        os.close(read_end)
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    done = subprocess.run(
+        [sys.executable, "-c", code, *words], stdout=write_end, stderr=subprocess.PIPE, env=env, timeout=30
+    )
+    os.close(write_end)
+    assert (done.returncode, done.stderr) == (0, b"")
+    assert all(files[name].exists() for name in WRITES[command])
+    if output != "gone":
+        with os.fdopen(read_end, "rb") as fh:
+            shown = fh.read()
+        assert (b"\\u65e5\\u672c" in shown) is (command in ("seal", "seal-keyless"))

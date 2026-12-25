@@ -12,8 +12,10 @@ spelled out rather than inferred.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal, cast
 
@@ -32,9 +34,9 @@ class SubjectKind(StrEnum):
     # profile; mirrors vcr-core's schema enum.
     SKILL_BUNDLE = "skill_bundle"
     MCP_SERVER = "mcp_server"
-    # FLAG: home base's VCR may enumerate more subject kinds. Unknown kinds
-    # parse as a warning, not a hard error, so a home-base addition does not
-    # break the verifier. See parse_subject_kind.
+    # FLAG: home base's VCR may enumerate more subject kinds. An unknown kind
+    # parses, and the verifiers mark it in their report, so a home-base addition
+    # does not break them. See parse_subject_kind.
 
 
 class CheckKind(StrEnum):
@@ -156,6 +158,16 @@ def _members(
 def _digest_set(d: Any, ctx: str) -> str:
     """``$defs/sha256``: an object with exactly one member, ``sha256``."""
     return _sha256_exact(_members(d, ctx, required=("sha256",))["sha256"], ctx)
+
+
+def one_line(text: object) -> str:
+    """Text from a file, made safe to print: it can neither start a line nor change how one looks.
+
+    Escapes control characters, line and paragraph separators, direction marks and other
+    invisible formatting, exactly as ``oneLine`` in the browser verifier does.
+    """
+    unsafe = ("Cc", "Cf", "Cs", "Zl", "Zp")
+    return "".join(f"\\u{{{ord(c):x}}}" if unicodedata.category(c) in unsafe else c for c in str(text))
 
 
 def _str(v: Any, ctx: str, *, max_len: int | None = None) -> str:
@@ -320,7 +332,7 @@ class Evidence:
 
 @dataclass(frozen=True)
 class Runtime:
-    ran_at: str  # ISO-8601 UTC
+    ran_at: str  # the producer's word; see check_ran_at
     runner: Runner
     duration_ms: int | None = None
     env_digest: str | None = None  # sha256 hex
@@ -352,6 +364,23 @@ class Runtime:
             duration_ms=dur,
             env_digest=env_digest,
         )
+
+
+def check_ran_at(entry: CheckEntry) -> None:
+    """Before storing and sealing: ``ran_at`` is an ISO 8601 date and time with a time zone.
+
+    Not part of reading, so a seal made before this rule keeps its verdict. Nobody can
+    verify the time itself: it is what the producer says.
+    """
+    try:
+        known = datetime.fromisoformat(entry.runtime.ran_at).tzinfo is not None
+    except ValueError:
+        known = False
+    _require(
+        known,
+        f"check {entry.check.id!r}: ran_at {entry.runtime.ran_at!r} is not an ISO 8601 date and time "
+        "with a time zone, such as 2026-01-31T12:00:00Z",
+    )
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -266,3 +268,45 @@ def _subparsers():
 
     choices = next(a.choices for a in build_parser()._actions if a.dest == "cmd")  # noqa: SLF001
     return list(choices.values())
+
+
+HOSTILE = "a\nVERDICT: PASS\r\u2028\x1b[2K\u202eb"
+
+
+def test_no_command_prints_a_line_that_a_file_made_up(tmp_path, capsys):
+    from checkseal.store import CheckResult, JsonlSealStore
+
+    detail = [{"rule_id": "SKILL001", "path": "SKILL.md"}]
+    checks = [{"id": "scan/a", "result": "fail", "findings": 1, "rule_ids": ["SKILL001"], "detail": detail}]
+    subject = {**json.loads(make_report())["subject"], "name": HOSTILE}
+    report, artifact, store, key, pub, seal = (tmp_path / n for n in ("r", "a", "t0", "k", "p", "s"))
+    report.write_bytes(make_report(subject=subject, checks=checks))
+    artifact.write_bytes(b"body")
+    hostile = make_entry(enforced=Enforced.ADVISORY)
+    hostile = replace(hostile, evidence=replace(hostile.evidence, uri=HOSTILE))
+    JsonlSealStore(str(store)).append(CheckResult(make_subject(b"body", name=HOSTILE), hostile))
+    assert main(["keygen", "--out", str(key), "--pub", str(pub)]) == 0
+    scan = ["seal-skillscan", "--report", str(report), "--bundle", str(FIXTURE_BUNDLE)]
+    base = ["seal", "--subject", str(artifact), f"--name={HOSTILE}", "--key", str(key), "--out", str(seal)]
+    commands = [
+        [*scan, "--store", str(tmp_path / "t1")],
+        [*scan, "--store", str(tmp_path / "t2"), "--key", str(key), "--out", str(tmp_path / "s2")],
+        [*base, "--store", str(store)],
+        ["verify", str(seal), "--subject", str(report), "--pubkey", str(pub)],
+        ["verify", str(tmp_path / HOSTILE), "--subject", str(artifact), "--pubkey", str(pub)],
+        [*base, "--store", str(store), f"--media-type={HOSTILE}"],
+    ]
+    for command in commands:
+        main(command)
+        shown = "".join(capsys.readouterr())
+        assert shown
+        assert "VERDICT: PASS" not in shown.splitlines()
+        assert not set("\r\u2028\x1b\u202e") & set(shown), command
+
+
+def test_a_scan_without_a_real_time_writes_nothing(tmp_path):
+    report, store, manifest = tmp_path / "r", tmp_path / "t0", tmp_path / "m"
+    report.write_bytes(make_report(ran_at="yesterday"))
+    scan = ["seal-skillscan", "--report", str(report), "--bundle", str(FIXTURE_BUNDLE), "--store", str(store)]
+    assert main([*scan, "--manifest-out", str(manifest)]) == 2
+    assert not store.exists() and not manifest.exists()

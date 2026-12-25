@@ -88,11 +88,14 @@ binding is a cryptographic one, so `resolve_enforced_proof` requires:
 1. A threat class that matches the check (defense-in-depth; the semantic class the
    corpus tests). A report should declare `threat_class`, and a declared value must be
    a string. Without one, the class is inferred from the corpus name:
-   `asi05-destructive-execution` gives `destructive-execution`.
+   `asi05-destructive-execution` gives `destructive-execution`. When the name has this
+   form, a declared class must be the one in the name.
 2. **Declare the subject config's `config_sha256` on each report** — this is a
    hard precondition, not a nicety. Resolution requires the report's
    `config_sha256` to equal the seal's `check.config_ref`, so a producer must
-   exhibit a HarnessBench report that measured THIS exact config.
+   exhibit a HarnessBench report that measured THIS exact config. For a subject of kind
+   `harness_config`, the `config_ref` of an enforced check must also be the subject's
+   digest. For other kinds the verifier's proof line names the config that was measured.
 
 A report without (2) **never resolves**: the verifier renders "gate unproven (weak
 binding)" and the enforced seal cannot pass. The rename attack and the weak-binding
@@ -100,7 +103,8 @@ refusal are locked by `tests/test_propagation.py`.
 
 The figures of a report must agree with each other as well: the score with the counts,
 the counts with the rows in `results`, and each row's verdict with its `polarity` and
-`blocked`. Each `probe_id` counts once. Only the verdict
+`blocked`. No request may have failed to run (`errors` must be 0), because it was never
+measured. Each `probe_id` counts once. Only the verdict
 is required in a row; the other three are checked when they are there.
 
 ## Modeling choices I own (flagged, not core-schema changes)
@@ -110,9 +114,11 @@ is required in a row; the other three are checked when they are there.
   predicate-level authority when all entries agree.
 - **`predicateType` URI** is pinned to one constant (`model.PREDICATE_TYPE`);
   confirm the exact string against home base's frozen VCR.
-- **`subject.kind`** unknown-but-well-formed values parse as inert text (render
-  conservatively) rather than hard-failing, since the full value set lives at
-  home base.
+- **`subject.kind`** unknown-but-well-formed values parse as inert text
+  rather than hard-failing, since the full value set lives at home base. Both verifiers
+  print the kind and mark an unknown one; the verdict does not change.
+- **`runtime.ran_at`** is the producer's word. Storing and sealing need an ISO 8601 date
+  and time with a time zone; verifying accepts any text, as for seals made before that rule.
 - **Threat-class convention:** the last path segment of `check.id` names the
   check's threat class (`guard/destructive-execution` → `destructive-execution`).
 

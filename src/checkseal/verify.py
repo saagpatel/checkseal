@@ -34,9 +34,13 @@ from .model import (
     Predicate,
     Result,
     ResultState,
+    Subject,
+    SubjectKind,
     VCRError,
     checks_pass,
+    one_line,
 )
+from .profile import check_config_is_subject
 from .sign.base import Identity, SignatureVerifier, SigningTier
 from .statement import parse_statement
 from .trust import check_invariant_e1, check_reviewer_grade, render_trust_floor, trust_floor
@@ -59,6 +63,7 @@ class EntryFinding:
     enforced_proof: str
     trusted: bool  # authenticity: E1 + re-exec + proof + grade-C authority hold
     result_ok: bool  # the check's own verdict did not report a failure
+    ran_at: str = ""  # the producer's word; nothing here can check it
 
     @property
     def ok(self) -> bool:
@@ -76,6 +81,7 @@ class VerificationReport:
     freshness_reason: str
     freshness_ok: bool = True
     entries: list[EntryFinding] = field(default_factory=list)
+    subject: Subject | None = None
 
     @property
     def authentic(self) -> bool:
@@ -115,6 +121,8 @@ class VerificationReport:
             + (f" ({self.identity})" if self.identity else ""),
             f"[2] freshness:      {'OK' if self.freshness_ok else 'FAILED'} - {self.freshness_reason}",
         ]
+        if self.subject is not None:
+            lines.insert(2, f"    subject kind:   {_kind_text(self.subject)}")
         for e in self.entries:
             flag = "ok" if e.ok else ("check FAILED" if not e.result_ok else "UNTRUSTED")
             if e.ok and not Result(e.result).did_run:
@@ -122,6 +130,7 @@ class VerificationReport:
             lines.append(
                 f"  - {e.check_id}: result={e.result} floor={e.trust_floor} ({e.trust_floor_label}) [{flag}]"
             )
+            lines.append(f"      ran at (the producer's word): {e.ran_at}")
             lines.append(f"      [3] re-exec: {e.reexecution}")
             lines.append(f"      [4] proof:   {e.enforced_proof}")
         lines.append(
@@ -130,7 +139,13 @@ class VerificationReport:
         )
         mode = " (authenticity only; check results not gated)" if authentic_only else ""
         lines.append(f"VERDICT: {'PASS' if self.passes(authentic_only=authentic_only) else 'FAIL'}{mode}")
-        return "\n".join(lines)
+        return "\n".join(one_line(line) for line in lines)  # much of it quotes the seal
+
+
+def _kind_text(subject: Subject) -> str:
+    known = subject.kind in [kind.value for kind in SubjectKind]
+    media_type = "no media type" if subject.media_type is None else f"media type {subject.media_type}"
+    return f"{subject.kind}{'' if known else ' (UNKNOWN KIND)'}, {media_type}"
 
 
 def load_envelope(seal_path: str) -> Envelope:
@@ -200,6 +215,7 @@ def _verify_entries(
             continue
         try:
             check_reviewer_grade(entry)
+            check_config_is_subject(predicate.subject, entry)
         except VCRError as exc:
             findings.append(_fail_finding(entry, f"profile rule violated: {exc}"))
             continue
@@ -236,6 +252,10 @@ def _verify_entries(
             proof = res.reason
             if not res.resolved:
                 trusted = False
+            elif entry.check.config_ref != predicate.subject.digest:
+                proof += (
+                    f" | the proof is about the config with sha256 {entry.check.config_ref}, not the subject"
+                )
         elif entry.verdict.enforced is Enforced.ENFORCED:
             proof = "gate unproven: enforced verdict with no enforced_proof"
             trusted = False
@@ -265,6 +285,7 @@ def _entry_finding(entry: CheckEntry, *, reexecution: str, proof: str, trusted: 
         enforced_proof=proof,
         trusted=trusted,
         result_ok=entry.verdict.result.is_ok,
+        ran_at=entry.runtime.ran_at,
     )
 
 
@@ -308,6 +329,7 @@ def verify_local_seal(
         identity=(identity.subject if identity else None),
         freshness_reason="n/a: local tier has no transparency log; public N1 seals must be T2",
         entries=entries,
+        subject=predicate.subject,
     )
 
 
@@ -374,6 +396,7 @@ def verify_keyless_seal(
         freshness_reason=freshness_reason,
         freshness_ok=freshness_ok,
         entries=entries,
+        subject=predicate.subject,
     )
 
 

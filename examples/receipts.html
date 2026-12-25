@@ -84,6 +84,7 @@
         summary.append("signature: ");
         summary.append(text("span", r.signatureOk ? "valid" : "invalid", r.signatureOk ? "ok" : "no"));
         summary.append(` · coupling: ${r.subjectCoupled ? "ok" : "MISMATCH"} · subject digest: ${r.subjectDigestOk ? "verified" : r.subjectReason}`);
+        summary.append(` · subject kind: ${r.subjectKind ?? "not read"}`);
         card.append(summary);
         for (const e of r.entries) {
           const row = text("div", "", "check");
