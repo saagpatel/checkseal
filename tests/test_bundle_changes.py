@@ -127,3 +127,10 @@ def test_a_file_name_that_is_not_unicode_is_refused(bundle, monkeypatch):
     )
     with pytest.raises(VCRError, match="name"):
         canonical_manifest(bundle)
+
+
+def test_a_windows_junction_is_refused_like_a_link(bundle, monkeypatch):
+    """To Windows it is a folder, not a link, but its content lies elsewhere."""
+    monkeypatch.setattr(os.path, "isjunction", lambda path: Path(path).name == "scripts")
+    with pytest.raises(VCRError, match="junction.*scripts"):
+        canonical_manifest(bundle)
