@@ -55,8 +55,9 @@ def test_an_enum_and_its_text_mean_the_same(tmp_path, local_signer, stored, aske
         words = {name: spell(item.value) for name, item in vars(value).items() if isinstance(item, StrEnum)}
         entry = replace(entry, **{part: replace(value, **words)})
     store = JsonlSealStore(str(tmp_path / "t0"))
-    store.append(CheckResult(replace(make_subject(b"body"), kind=stored), entry))
-    predicate = assemble(store, replace(make_subject(b"body"), kind=asked))
+    subject = replace(make_subject(b"body"), media_type=_own("text/plain"))
+    store.append(CheckResult(replace(subject, kind=stored), entry))
+    predicate = assemble(store, replace(subject, kind=asked))
     for each in (predicate, replace(predicate, checks=[entry])):
         seal = _seal(tmp_path, local_signer, each)
         assert verify_local_seal(str(seal), local_signer.verifier(), subject_bytes=b"body").ok
@@ -177,7 +178,7 @@ def test_a_keyless_check_needs_an_identity_and_an_issuer(monkeypatch, name, empt
 
 
 @pytest.mark.parametrize("token", ["", " \n"])
-def test_an_empty_identity_token_is_refused(tmp_path, monkeypatch, token):
+def test_an_empty_identity_token_is_refused(tmp_path, monkeypatch, capsys, token):
     monkeypatch.setattr(keyless, "_import_sigstore", lambda: pytest.fail("asked Sigstore"))
     with pytest.raises(VCRError, match="token"):
         sign_keyless(Predicate(subject=make_subject(b"body"), checks=[_entry()]), identity_token=token)
@@ -186,6 +187,7 @@ def test_an_empty_identity_token_is_refused(tmp_path, monkeypatch, token):
     command = ["seal-keyless", "--store", str(tmp_path / "t0"), "--subject", str(tmp_path / "a"), "--name=n"]
     assert main([*command, f"--identity-token={token}", "--out", str(tmp_path / "out")]) == 2
     assert not (tmp_path / "out").exists()
+    assert "public log entry" not in capsys.readouterr().err  # nothing was sent
 
 
 @pytest.mark.parametrize("kind", [None, 5, True, ["artifact"]])

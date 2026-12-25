@@ -15,7 +15,7 @@ from typing import Any
 from .digest import canonical_bytes
 from .dsse import PAYLOAD_TYPE, Envelope
 from .json_utils import loads_unique_json
-from .model import Predicate, Subject, VCRError, check_ran_at, plain_text
+from .model import NotSigned, Predicate, Subject, VCRError, check_ran_at, plain_text
 from .profile import validate_n1_profile
 from .sign.base import Signer, SigningTier
 from .statement import parse_statement, statement_bytes
@@ -100,7 +100,9 @@ def _from_two_reads(store: SealStore, digest: str) -> list[CheckResult]:
 
 
 def _kind_and_type(subject: Subject) -> str:
-    media_type = "no media type" if subject.media_type is None else f"media type {subject.media_type!r}"
+    media_type = (
+        "no media type" if subject.media_type is None else f"media type {plain_text(subject.media_type)!r}"
+    )
     return f"kind {plain_text(subject.kind)!r} with {media_type}"
 
 
@@ -140,7 +142,10 @@ def sign_keyless(predicate: Predicate, *, identity_token: str | None = None) -> 
     """Sign a public seal with T2 Sigstore keyless. Requires the keyless extra."""
     from .sign.keyless import sign_statement_keyless
 
-    payload, statement = _prepared(predicate, public=True)
+    try:
+        payload, statement = _prepared(predicate, public=True)
+    except VCRError as exc:
+        raise NotSigned(str(exc)) from exc
     bundle_json = sign_statement_keyless(payload, identity_token=identity_token)
     return Seal(tier=SigningTier.T2, statement=statement, bundle_json=bundle_json)
 

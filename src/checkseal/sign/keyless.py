@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..digest import canonical_bytes
-from ..model import VCRError
+from ..model import NotSigned, VCRError
 from .base import Identity, SigningTier
 
 _SIGSTORE_HINT = "T2 keyless signing needs 'sigstore' (install checkseal[keyless])"
@@ -39,12 +39,12 @@ def _import_sigstore() -> Any:
 
         return sigstore
     except ModuleNotFoundError as exc:  # pragma: no cover - env without the extra
-        raise VCRError(_SIGSTORE_HINT) from exc
+        raise NotSigned(_SIGSTORE_HINT) from exc
 
 
 def _require_text(what: str, value: object) -> None:
     if not isinstance(value, str) or not value.strip():
-        raise VCRError(f"the {what} must be a text that is not empty")
+        raise NotSigned(f"the {what} must be a text that is not empty")
 
 
 def sign_statement_keyless(statement: dict[str, Any] | bytes, *, identity_token: str | None = None) -> str:
@@ -67,7 +67,7 @@ def sign_statement_keyless(statement: dict[str, Any] | bytes, *, identity_token:
     try:
         raw_token = detect_credential() if identity_token is None else identity_token
         if raw_token is None:  # pragma: no cover - CI/OIDC only
-            raise VCRError("no ambient OIDC credential; pass identity_token or run in an OIDC context")
+            raise NotSigned("no ambient OIDC credential; pass identity_token or run in an OIDC context")
         token = raw_token if isinstance(raw_token, IdentityToken) else IdentityToken(raw_token)
 
         # sigstore 4.x: SigningContext.production() was removed in favour of an

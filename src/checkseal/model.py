@@ -115,6 +115,10 @@ class VCRError(ValueError):
     """Raised when untrusted VCR content fails structural validation."""
 
 
+class NotSigned(VCRError):
+    """Refused before anything was signed, so nothing has become public."""
+
+
 def _require(cond: bool, msg: str) -> None:
     if not cond:
         raise VCRError(msg)
@@ -165,7 +169,7 @@ def plain_text(word: object) -> str:
     """The text of an enum member, also of the caller's own enum, or of a text that stands for one."""
     text = getattr(word, "value", word)
     _require(isinstance(text, str), f"expected text or an enum of texts, not {type(text).__name__}")
-    return str(text)
+    return str.__str__(text)
 
 
 def one_line(text: object) -> str:
@@ -214,7 +218,7 @@ class Subject:
             "name": self.name,
         }
         if self.media_type is not None:
-            d["mediaType"] = self.media_type  # FLAG: camelCase per VCR v0.2.
+            d["mediaType"] = plain_text(self.media_type)  # FLAG: camelCase per VCR v0.2.
         return d
 
     @staticmethod

@@ -689,6 +689,14 @@ def test_a_folder_lock_ends_with_its_run_even_if_another_process_has_the_descrip
     _ = [os.close(fd) for fd in copies]
 
 
+def test_a_first_output_that_never_took_its_name_is_not_called_changed(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(os, "replace", _fail)
+    with pytest.raises(OSError):
+        checkseal.files.write_atomic(str(tmp_path / "out"), b"new")
+    assert list(tmp_path.iterdir()) == []
+    assert "may not be as it was" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("locks", "at_place", "restored"),
     [(True, "ours", True), (False, "ours", False), (True, "unreadable", False), (True, "gone", False)],

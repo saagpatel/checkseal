@@ -26,6 +26,8 @@ from importlib import import_module
 from pathlib import Path
 from typing import IO, Any
 
+from .model import NotSigned
+
 
 def _module(name: str) -> Any:
     try:
@@ -223,9 +225,9 @@ def write_after(path: str, make: Callable[[], bytes]) -> None:
             with undisturbed(path):
                 os.replace(temporary, path)
             hold()
-        except BaseException:
+        except BaseException as exc:
             hold()
-            if started and data is None:
+            if started and data is None and not isinstance(exc, NotSigned):
                 _say(f"checkseal: signing for {path} stopped; a public log entry may exist without a seal")
             _keep_or_say(path, fd, temporary, data, written=written)
             raise
@@ -546,7 +548,7 @@ def _put_back(
     except OSError:
         there, same = None, False
     if os.path.lexists(temporary):
-        done = os.path.lexists(path)  # nothing has changed
+        done = kept is None or os.path.lexists(path)  # nothing has changed
     elif there == data and (same or locked):
         try:
             return os.unlink(path) if kept is None else os.replace(kept, path)
@@ -557,7 +559,4 @@ def _put_back(
     if done and kept is not None:
         _remove(kept)
     elif not done:
-        _say(
-            f"checkseal: {path} may be new, but the rest failed"
-            + (f"; the old one is {kept}" if kept else "")
-        )
+        _say(f"checkseal: {path} may not be as it was before" + (f"; the old one is {kept}" if kept else ""))
