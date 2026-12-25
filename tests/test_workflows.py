@@ -7,6 +7,8 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
+import textwrap
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,7 @@ from checkseal.store import CheckResult, JsonlSealStore
 from conftest import make_entry, make_subject, write_hb_report
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+EXAMPLES = WORKFLOWS.parents[1] / "examples"
 BODY = b"the artifact"
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -61,6 +64,49 @@ def repo(tmp_path):
     (root / "reports").mkdir(parents=True)
     (root / "artifact").write_bytes(BODY)
     return root
+
+
+def _reaches_signing(repo: Path, inputs: dict[str, str]) -> tuple[bool, list[list[str]], str]:
+    """Run every script of seal.yml before the public signature, with the real command line.
+
+    Returns whether the signing step is reached, the arguments of each command, and the output.
+    """
+    before = (WORKFLOWS / "seal.yml").read_text(encoding="utf-8").split("checkseal seal-keyless")[0]
+    steps = re.split(r"^      - ", before, flags=re.MULTILINE)[1:-1]
+    bin_dir, temp, log = (repo.parent / name for name in ("bin", "runner-temp", "log"))
+    for folder in (bin_dir, temp):
+        folder.mkdir(exist_ok=True)
+    log.unlink(missing_ok=True)
+    fake = bin_dir / "python"
+    fake.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\0' \"$@\" >> {shlex.quote(str(log))}\necho >> {shlex.quote(str(log))}\n"
+        f'exec {shlex.quote(sys.executable)} "$@"\n'
+    )
+    fake.chmod(0o755)
+    reached, output = True, ""
+    for step in steps:
+        script = re.search(r"^( +)run: \|\n((?:\1 .*\n|\n)+)", step, flags=re.MULTILINE)
+        if script is None:
+            continue
+        given = re.findall(r"^ +(\w+): \$\{\{ inputs\.(\w+) \}\}$", step, flags=re.MULTILINE)
+        env = {name: inputs.get(field, "") for name, field in given}
+        env |= {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(temp)}
+        done = subprocess.run(
+            ["bash", "-e", "-c", textwrap.dedent(script[2])],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        output += done.stdout + done.stderr
+        if done.returncode != 0:
+            reached = False
+            break
+    assert list(temp.iterdir()) == []  # the throwaway key is gone, also after a failure
+    calls = log.read_text().split("\0\n")[:-1] if log.exists() else []
+    return reached, [call.split("\0") for call in calls], output
 
 
 def _verify(repo: Path, monkeypatch, entry, *, proof_root: str = "", signed_body: bytes = BODY) -> int:
@@ -107,24 +153,86 @@ def test_a_seal_over_other_bytes_never_reaches_the_upload(repo, monkeypatch):
     assert _verify(repo, monkeypatch, entry, signed_body=b"other bytes") == 1
 
 
+@pytest.fixture
+def example(tmp_path):
+    """The repository's own enforced example, stored as the seal-harness-config workflow does it."""
+    root = tmp_path / "repo"
+    shutil.copytree(EXAMPLES, root / "examples")
+    folder = "examples/artifacts"
+    subject = f"{folder}/harnessbench-semantic-clean-room.config-manifest.json"
+    report = f"{folder}/harnessbench-semantic-clean-room.v1.json"
+    command = [sys.executable, "examples/seal_harness_config.py", "--store", "checks.jsonl"]
+    command += ["--subject", subject, "--report", report, "--report-uri", report]
+    subprocess.run(command, cwd=root, check=True, capture_output=True, timeout=60)
+    inputs = {"store": "checks.jsonl", "subject": subject, "name": "example", "kind": "harness_config"}
+    return root, inputs
+
+
+@pytest.mark.parametrize(
+    ("proof_root", "reached"),
+    [(".", True), ("", False), ("examples/artifacts", False), ("examples", False)],
+)
+def test_a_proof_that_cannot_be_found_stops_before_the_public_signature(example, proof_root, reached):
+    repo, inputs = example
+    files = sorted(repo.rglob("*"))
+    result, calls, output = _reaches_signing(repo, {**inputs, "proof_root": proof_root})
+    assert result is reached, output
+    assert ("VERDICT: PASS" in output) is reached
+    assert sorted(repo.rglob("*")) == files  # no key and no trial seal in the workspace
+    keygen = next(call for call in calls if "keygen" in call)
+    assert Path(keygen[keygen.index("--out") + 1]).is_relative_to(repo.parent / "runner-temp")
+
+
+def test_the_trial_seal_is_the_one_that_gets_signed_and_checked(repo):
+    store, subject = JsonlSealStore(str(repo / "store.jsonl")), replace(make_subject(BODY), media_type="a/b")
+    store.append(CheckResult(subject, make_entry(enforced=Enforced.OBSERVED, result=Result.FAIL)))
+    inputs = {"store": "store.jsonl", "subject": "artifact", "name": "n $(x)", "kind": "artifact"}
+    reached, calls, output = _reaches_signing(repo, {**inputs, "media_type": "a/b", "proof_root": "reports"})
+    assert reached, output  # a recorded failure is a result to publish
+    trial = next(call for call in calls if "seal" in call)
+    _, signed, _ = _run(
+        _script("seal.yml", "checkseal seal-keyless"),
+        repo,
+        CS_STORE="store.jsonl",
+        CS_SUBJECT="artifact",
+        CS_NAME="n $(x)",
+        CS_KIND="artifact",
+        CS_MEDIA_TYPE="a/b",
+    )
+    assert signed is not None
+    assert trial[3 : trial.index("--key")] == signed[3 : signed.index("--out")]
+    check = next(call for call in calls if "verify" in call)
+    _, final, _ = _run(
+        _script("seal.yml", "checkseal verify-keyless"),
+        repo,
+        CS_SUBJECT="artifact",
+        CS_IDENTITY="me",
+        CS_PROOF_ROOT="reports",
+    )
+    assert final is not None
+    assert "--authentic-only" in check and "--authentic-only" in final
+    for option in ("--subject", "--proof-root"):
+        assert check[check.index(option) + 1] == final[final.index(option) + 1]
+
+
 @pytest.mark.parametrize("where", ["..", "/", "../outside", "link", "missing", "artifact"])
 def test_a_proof_root_outside_the_repository_stops_before_signing(repo, where):
     (repo.parent / "outside").mkdir()
     (repo.parent / "repo-two").mkdir()
     (repo / "link").symlink_to(repo.parent / "repo-two", target_is_directory=True)
-    for command in ("checkseal seal-keyless", "checkseal verify-keyless"):
-        code, arguments, _ = _run(
-            _script("seal.yml", command),
-            repo,
-            CS_STORE="s",
-            CS_SUBJECT="artifact",
-            CS_NAME="n",
-            CS_KIND="artifact",
-            CS_IDENTITY="me",
-            CS_PROOF_ROOT=where,
-        )
-        assert code != 0, command
-        assert arguments is None, command
+    inputs = {"store": "s", "subject": "artifact", "name": "n", "kind": "artifact"}
+    reached, calls, _ = _reaches_signing(repo, {**inputs, "proof_root": where})
+    assert not reached
+    assert calls == []
+    code, arguments, _ = _run(
+        _script("seal.yml", "checkseal verify-keyless"),
+        repo,
+        CS_SUBJECT="artifact",
+        CS_IDENTITY="me",
+        CS_PROOF_ROOT=where,
+    )
+    assert code != 0
+    assert arguments is None
 
 
 def test_the_proof_root_is_passed_as_data(repo):

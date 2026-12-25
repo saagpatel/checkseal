@@ -16,6 +16,7 @@ A verification is valid only if the verifier:
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -387,11 +388,12 @@ def _freshness(bundle_json: str, *, max_age_seconds: int | None, now: float | No
     current = now if now is not None else time.time()
     age = current - integrated
     if age < -_CLOCK_TOLERANCE_SECONDS:
-        return False, f"the log time is {int(-age)}s ahead of this computer; check this computer's clock"
+        ahead = math.ceil(-age)  # rounded up, so it never reads as if it were within the bound
+        return False, f"the log time is {ahead}s ahead of this computer; check this computer's clock"
     if age <= max_age_seconds:
         return (
             True,
             f"fresh: signed {max(0, int(age))}s ago, within {max_age_seconds}s "
             "(not-after bound; not-before unprovable)",
         )
-    return False, f"STALE: signed {int(age)}s ago, exceeds {max_age_seconds}s bound"
+    return False, f"STALE: signed {math.ceil(age)}s ago, exceeds {max_age_seconds}s bound"

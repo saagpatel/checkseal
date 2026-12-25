@@ -227,6 +227,16 @@ def test_a_resolver_that_returns_no_bytes_is_unproven_not_an_error():
         assert result.reason.startswith("proof unresolvable (TypeError)")
 
 
+def test_a_resolver_may_return_any_kind_of_bytes():
+    raw = _report_bytes()
+    for good in (raw, bytearray(raw), memoryview(raw)):
+        proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, good=good: good)
+        assert result.resolved, (type(good), result.reason)
+        other = EnforcedProof(sha256="0" * 64, uri="test-report")
+        assert not resolve_enforced_proof(make_entry(), other, loader=lambda _uri, good=good: good).resolved
+
+
 def test_the_bundled_harnessbench_report_proves_the_bundled_seal():
     # DESIGN.md and examples/README.md describe exactly this.
     root = Path(__file__).resolve().parents[1]

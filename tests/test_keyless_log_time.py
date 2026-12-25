@@ -183,7 +183,7 @@ def _log_entry(bundle: dict[str, Any]) -> dict[str, Any]:
     return bundle["verificationMaterial"]["tlogEntries"][0]
 
 
-def _verify(bundle: dict[str, Any], *, max_age: int | None, now: int = NOW) -> VerificationReport:
+def _verify(bundle: dict[str, Any], *, max_age: int | None, now: float = NOW) -> VerificationReport:
     return verify_keyless_seal(
         json.dumps(bundle),
         expected_identity=WHO,
@@ -216,6 +216,15 @@ def test_a_log_time_ahead_of_this_clock_is_not_fresh(seal):
         assert "\n" not in report.freshness_reason
         # Without the bound the clock plays no part.
         assert _verify(seal, max_age=None, now=SIGNED_AT - ahead).ok
+
+
+def test_the_reported_seconds_never_look_as_if_they_were_within_the_bound(seal):
+    ahead = _verify(seal, max_age=DAY, now=SIGNED_AT - 300.4)
+    assert not ahead.ok
+    assert "301s ahead" in ahead.freshness_reason
+    stale = _verify(seal, max_age=DAY, now=SIGNED_AT + DAY + 0.4)
+    assert not stale.ok
+    assert f"signed {DAY + 1}s ago, exceeds {DAY}s" in stale.freshness_reason
 
 
 def test_sigstore_refuses_a_time_the_log_did_not_sign(seal):

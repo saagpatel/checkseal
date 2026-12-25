@@ -342,12 +342,23 @@ function failedReport(subjectReason, signatureReason) {
 // payload produces a failed report.
 export async function verifySeal({ envelope, artifactBytes, publicKeyRaw }) {
   if (!subtle) throw new Error("WebCrypto SubtleCrypto is unavailable in this environment");
+  let report;
   try {
-    return await verifyParsed(envelope, artifactBytes, publicKeyRaw);
+    report = await verifyParsed(envelope, artifactBytes, publicKeyRaw);
   } catch (err) {
     // Defence in depth: the validators above should leave nothing to catch.
-    return failedReport("payload is malformed or tampered", `verifier error: ${err && err.message}`);
+    report = failedReport("payload is malformed or tampered", `verifier error: ${err && err.message}`);
   }
+  // The reasons are the only free text, and some quote the seal.
+  report.subjectReason = oneLine(report.subjectReason);
+  report.signatureReason = oneLine(report.signatureReason);
+  return report;
+}
+
+// Escapes what could start a new line or change how text is shown: control characters,
+// line and paragraph separators, direction marks and other invisible formatting.
+export function oneLine(text) {
+  return String(text).replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
 }
 
 async function verifyParsed(envelope, artifactBytes, publicKeyRaw) {

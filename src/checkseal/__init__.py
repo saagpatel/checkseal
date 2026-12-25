@@ -29,6 +29,7 @@ from .model import (
     Subject,
     SubjectKind,
     VCRError,
+    Verdict,
 )
 from .operantj import entry_from_vcr_v01, ingest_operant_j_receipt
 from .profile import validate_n1_profile
@@ -63,6 +64,7 @@ __all__ = [
     "SubjectKind",
     "T0Record",
     "VCRError",
+    "Verdict",
     "VerificationReport",
     "assemble",
     "build_statement",
