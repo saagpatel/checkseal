@@ -30,6 +30,8 @@ import json
 import shlex
 from pathlib import Path
 
+from new_store import create_store
+
 from checkseal.digest import sha256_file, sha256_hex
 from checkseal.files import check_outputs
 from checkseal.hbresolve import resolve_enforced_proof
@@ -54,7 +56,6 @@ from checkseal.model import (
 )
 from checkseal.seal import assemble, sign_local
 from checkseal.sign.local import load_private_signer
-from checkseal.store import CheckResult, JsonlSealStore
 
 
 def main() -> None:
@@ -147,8 +148,7 @@ def main() -> None:
     _refuse_unless(resolution.resolved, resolution.reason)
 
     signer = load_private_signer(args.key) if args.key else None  # before anything is stored
-    store = JsonlSealStore(args.store)
-    store.append(CheckResult(subject, gate))
+    store = create_store(args.store, subject, [gate])
 
     if signer is not None:
         predicate = assemble(store, subject)
