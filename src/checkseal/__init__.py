@@ -84,4 +84,4 @@ from importlib.metadata import PackageNotFoundError, version
 try:
     __version__ = version("checkseal")
 except PackageNotFoundError:
-    __version__ = "0.1.1"
+    __version__ = "0.1.2"
