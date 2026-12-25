@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 from typing import Any
 
 from .json_utils import loads_unique_json
@@ -90,11 +91,11 @@ class VerificationLedgerSealStore(SealStore):
 
         The ledger's trust limits what a payload claims about itself (``effective_entry``).
         A malformed check result about this subject raises: leaving it out could hide a
-        failed check. One about another subject does not stand in the way.
+        failed check. One that is clearly about another subject does not stand in the way.
         """
         out: list[CheckEntry] = []
         for record in self._rows():
-            if _claimed_subject(record.payload) != subject_digest:
+            if _claimed_subject(record.payload) not in (subject_digest, ""):
                 continue
             try:
                 result = CheckResult.from_jsonable(loads_unique_json(record.payload))
@@ -105,14 +106,19 @@ class VerificationLedgerSealStore(SealStore):
 
 
 def _claimed_subject(payload: str) -> str | None:
-    """The subject digest a CheckSeal check result names, or None for any other record."""
+    """The subject digest a CheckSeal check result names; None for any other record.
+
+    "" stands for a check result whose digest cannot be read, so it could be about any subject.
+    """
     try:
         row = json.loads(payload)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(row, dict) or "check_entry" not in row or not isinstance(row.get("subject"), dict):
+    if not isinstance(row, dict) or "check_entry" not in row:
         return None
-    digest = row["subject"].get("digest")
+    subject = row.get("subject")
+    digest = subject.get("digest") if isinstance(subject, dict) else None
     value = digest.get("sha256") if isinstance(digest, dict) else None
     # Tolerant on purpose: a misspelled digest must reach the strict parser, not be skipped.
-    return value.strip().lower() if isinstance(value, str) else None
+    value = value.strip().lower() if isinstance(value, str) else ""
+    return value if re.fullmatch(r"[0-9a-f]{64}", value) else ""

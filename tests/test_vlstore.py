@@ -192,3 +192,19 @@ def test_a_result_that_could_not_be_read_back_is_not_stored(tmp_path):
     with pytest.raises(VCRError):
         vl.append(_result("aa" * 32, check_id="scan/"))
     assert vl.read() == []
+
+
+@pytest.mark.parametrize("digest", [None, "aa", {"sha256": 5}, {"sha256": "AA" * 32}])
+def test_a_check_result_with_an_unreadable_subject_is_an_error(tmp_path, digest):
+    from verification_ledger.ledger import Ledger
+    from verification_ledger.model import Trust
+
+    db = str(tmp_path / "vl.db")
+    vl = VerificationLedgerSealStore(db)
+    vl.append(_result("aa" * 32))
+    broken = _result("aa" * 32).to_jsonable()
+    broken["subject"]["digest"] = digest
+    with Ledger(db) as ledger:
+        ledger.write(json.dumps(broken), source_trust=Trust.AGENT, durable=True)
+    with pytest.raises(VCRError, match="record 2"):
+        vl.read_for_subject("aa" * 32)
