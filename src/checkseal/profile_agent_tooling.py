@@ -10,8 +10,8 @@ The stance rendered as rules:
   as distributed), never a registry name.
 * Review-time scan checks may claim ``observed`` or ``advisory``, never
   ``enforced`` — no HarnessBench corpus covers scan-gate threat classes, so an
-  ``enforced_proof`` could not resolve; the profile refuses the over-claim at
-  the producer rather than letting the verifier render it unproven later.
+  ``enforced_proof`` could not resolve; the profile refuses the over-claim
+  outright rather than letting the verifier render it unproven later.
 * The ``runtime/`` check namespace is reserved for runtime-behavior receipts
   (profile v0.2); v0.1 rejects it so half-specified runtime claims cannot ship.
 * Scan results are ``pass``/``fail``/``error`` only. A scanner failure is
@@ -51,8 +51,9 @@ def is_agent_tooling_subject(kind: str, media_type: str | None) -> bool:
 def validate_agent_tooling_profile(predicate: Predicate, *, public: bool) -> None:
     """Raise VCRError if the predicate violates the agent-tooling profile.
 
-    Runs producer-side before signing (same posture as the N1 profile: a seal
-    that over-claims must be unmintable, not merely renderable as suspect).
+    Runs before signing, so an over-claiming seal cannot be made here, and again in the
+    verifier for every subject that ``is_agent_tooling_subject`` selects, because a seal
+    can also be made elsewhere.
     """
     subject = predicate.subject
     if subject.kind not in _SUBJECT_KINDS:

@@ -137,8 +137,8 @@ for its live tier.
 
 A subject-class profile layered on N1 for seals over agent skills and MCP
 servers — see `docs/profile-agent-tooling.md` (normative) and
-`src/checkseal/profile_agent_tooling.py` (producer-side validator; composes
-with `validate_n1_profile`). It changes no core field: subject class rides
+`src/checkseal/profile_agent_tooling.py` (the validator, used
+before signing and by the verifier; composes with `validate_n1_profile`). It changes no core field: subject class rides
 `kind="artifact"` + a profile-owned `mediaType` vocabulary, so it forks nothing
 and needed no schema delta to ship (the additive `skill_bundle`/`mcp_server`
 subject kinds were signed off 2026-08-24 and adopted). Designation N3,

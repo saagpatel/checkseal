@@ -8,7 +8,8 @@ rows).
 This profile constrains which **values** an agent-tooling seal may carry; it changes **no core
 field** — no name, no type, no enum value. An agent-tooling seal is an N1 sealed assertion and
 must additionally satisfy the N1 profile (`src/checkseal/profile.py`); the validator here
-(`src/checkseal/profile_agent_tooling.py`) composes both, producer-side, before signing.
+(`src/checkseal/profile_agent_tooling.py`) composes both. It runs before signing
+and again in the verifier; see [When the rules apply](#when-the-rules-apply).
 
 ## What this profile is for
 
@@ -41,7 +42,8 @@ Rules:
   `"artifact"` remains accepted for records minted before the delta.
 - `subject.mediaType` is **mandatory**: it tells a verifier how to recompute identity. The
   manifest media type means "recompute the canonical manifest from the installed tree and hash
-  it"; any other media type means "hash the named artifact's raw bytes."
+  it", which the caller does before running the verifier (see
+  [When the rules apply](#when-the-rules-apply)); any other media type means "hash the named artifact's raw bytes."
 - `subject.name` (`skill/<slug>@<ref>`, `mcp-server/<name>@<version>`) is inert display metadata,
   **never identity**. A subject without a digest is structurally invalid in the base model.
 
@@ -98,8 +100,8 @@ onto scanner detector families (MCPAudit is the reference emitter, arriving in P
 
 - `verdict.enforced` ∈ {`observed`, `advisory`}; **`enforced` is forbidden.** No HarnessBench
   corpus covers scan-gate threat classes, so an `enforced_proof` could never resolve
-  (the resolver renders "gate unproven (corpus mismatch)"); the profile refuses the over-claim at
-  the producer instead of letting a verifier discover it. If a future HarnessBench corpus
+  (the resolver renders "gate unproven (corpus mismatch)"); the profile refuses the over-claim
+  itself, before signing and when verifying. If a future HarnessBench corpus
   measures sandboxed skill-execution configs, that is the upgrade path, and it arrives as a
   profile revision, not a producer's decision.
 - Scan verdicts SHOULD be `observed` (the scan observed properties of the bytes); `advisory` is
@@ -202,7 +204,34 @@ strings rather than enums); a scanner `error` seals honestly and never renders c
 seal fails closed; the canonical manifest is deterministic, refuses symlinks, normalizes
 unicode paths, and excludes noise only.
 
-Scope, stated: the agent-tooling rules run **producer-side** in v0.1 — "unmintable" means
-through this library. The verifier applies the base-model and N1 re-checks (E1, enforced-proof
-resolution, grade-C authority) but not the agent-tooling rules; a verifier-side profile check on
-seals minted elsewhere is a v0.2 candidate alongside the `runtime/` namespace.
+### When the rules apply
+
+The rules run twice: in the sealer before signing, and in the verifier on every seal, whoever made
+it. "Unmintable" above means through this library; a seal made elsewhere can still break a rule,
+and then the verifier refuses it.
+
+Sealer and verifier select this profile from the subject alone. It applies when either is true:
+
+- `subject.kind` is `skill_bundle` or `mcp_server`, with any media type or none;
+- `subject.mediaType` is `application/vnd.checkseal.bundle-manifest+json` or
+  `application/vnd.mcpb+zip`, with any kind.
+
+Any other subject gets only the base-model and N1 rules. That includes a registry package sealed
+as kind `artifact` with its own media type, so use the first-class kinds for new seals.
+
+For a selected seal the verifier applies every rule in this document that can be read from the seal:
+an allowed subject kind and a media type; ids in `scan/` and none in `runtime/`; `check.kind`
+`review`; a `config_ref`; no `enforced`; result `pass`, `fail` or `error`; evidence grade A or B;
+and the N1 rules. One broken rule makes **every** check of the seal untrusted, so the seal is not
+authentic and `--authentic-only` fails too. Re-execution and proof lookup are then skipped.
+
+The verifier hashes the one file given with `--subject`. It never looks at an installed folder. To
+compare a folder, build its manifest first and verify against that file, not against a manifest
+that came with the seal:
+
+```bash
+python -c 'import sys; from checkseal.bundle import canonical_manifest as m; sys.stdout.buffer.write(m(sys.argv[1])[0])' ./skill > installed.json
+checkseal verify skill.intoto.jsonl --subject installed.json --pubkey pub.pem
+```
+
+The browser verifier (`js/checkseal_verify.mjs`) does not apply this profile and says so in its report.
