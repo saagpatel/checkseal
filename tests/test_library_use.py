@@ -13,8 +13,19 @@ import pytest
 
 import checkseal.sign.keyless as keyless
 from checkseal.__main__ import main
+from checkseal.digest import sha256_hex
 from checkseal.hbresolve import confined_report_loader
-from checkseal.model import Authority, Enforced, Grade, Predicate, Result, SubjectKind, VCRError
+from checkseal.model import (
+    Authority,
+    CheckKind,
+    Enforced,
+    EvidenceKind,
+    Grade,
+    Predicate,
+    Result,
+    SubjectKind,
+    VCRError,
+)
 from checkseal.seal import assemble, sign_keyless, sign_local
 from checkseal.sign.base import Identity, SigningTier
 from checkseal.sign.local import (
@@ -25,9 +36,13 @@ from checkseal.sign.local import (
 )
 from checkseal.store import CheckResult, JsonlSealStore, SealStore
 from checkseal.verify import load_envelope, verify_keyless_seal, verify_local_seal
+from checkseal.vlstore import VerificationLedgerSealStore
 from conftest import make_entry, make_subject, write_hb_report
 
 ME = Identity(tier=SigningTier.T1, subject="me", issuer="my own list")
+
+
+BODY = sha256_hex(b"body")
 
 
 def _entry(**changes):
@@ -197,3 +212,38 @@ def test_a_kind_that_is_no_text_is_refused_not_spelled_out(tmp_path, local_signe
         JsonlSealStore(tmp_path / "s").append(CheckResult(subject, _entry()))
     with pytest.raises(VCRError):
         sign_local(Predicate(subject=subject, checks=[_entry()]), local_signer)
+
+
+_SCAN = {"kind": CheckKind.REVIEW, "check_id": "scan/a"}
+
+
+@pytest.mark.parametrize("make", [JsonlSealStore, VerificationLedgerSealStore])
+@pytest.mark.parametrize(
+    ("kind", "wrong", "right"),
+    [
+        ("artifact", {"evidence_kind": EvidenceKind.REVIEWER_ID, "grade": Grade.B}, {}),
+        ("artifact", {"grade": Grade.C}, {}),
+        ("artifact", {"enforced": Enforced.ENFORCED, "grade": Grade.B, "config_ref": None}, {}),
+        # Only a public seal needs a proof for this one, so a store takes it.
+        (
+            "harness_config",
+            {"enforced": Enforced.ENFORCED},
+            {"enforced": Enforced.ENFORCED, "config_ref": BODY},
+        ),
+        ("skill_bundle", {"check_id": "guard/a"}, _SCAN),
+        ("skill_bundle", {**_SCAN, "result": Result.SKIP}, {**_SCAN, "result": Result.FAIL}),
+    ],
+)
+def test_a_result_no_seal_could_hold_does_not_block_the_right_one(
+    tmp_path, local_signer, make, kind, wrong, right
+):
+    if make is VerificationLedgerSealStore:
+        pytest.importorskip("verification_ledger")
+    media_type = "application/x" if kind == "skill_bundle" else None
+    subject = replace(make_subject(b"body"), kind=kind, media_type=media_type)
+    store = make(str(tmp_path / "store"))
+    usual = {"enforced": Enforced.ADVISORY, "authority": Authority.AGENT}
+    with pytest.raises(VCRError):
+        store.append(CheckResult(subject, make_entry(**{**usual, **wrong})))
+    store.append(CheckResult(subject, make_entry(**{**usual, **right})))
+    assert len(sign_local(assemble(store, subject), local_signer).statement["predicate"]["checks"]) == 1

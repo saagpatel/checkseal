@@ -10,6 +10,7 @@ from checkseal.digest import canonical_bytes, digest_of
 from checkseal.dsse import PAYLOAD_TYPE, Envelope, Signature, pae
 from checkseal.model import (
     Authority,
+    CheckKind,
     Enforced,
     Evidence,
     EvidenceKind,
@@ -176,7 +177,9 @@ def test_appending_to_a_store_without_a_final_newline_keeps_it_readable(tmp_path
 def test_checks_are_sealed_only_under_the_kind_and_media_type_they_were_stored_with(tmp_path):
     store = JsonlSealStore(str(tmp_path / "t0.jsonl"))
     stored = Subject(kind="skill_bundle", digest=make_subject().digest, name="a", media_type="application/x")
-    store.append(CheckResult(stored, make_entry()))
+    store.append(
+        CheckResult(stored, make_entry(check_id="scan/a", kind=CheckKind.REVIEW, enforced=Enforced.OBSERVED))
+    )
     assert assemble(store, replace(stored, name="another display name")).checks
     for changed in (replace(stored, kind="artifact"), replace(stored, media_type=None)):
         with pytest.raises(VCRError, match="stored"):

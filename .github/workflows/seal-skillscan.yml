@@ -46,6 +46,7 @@ jobs:
       # --runner fleet: the scan was made before, outside CI. This job only signs its report.
       - name: Ingest the vendored report (identity re-derived from the cloned bytes)
         run: |
+          [ ! -e t0.jsonl ] && [ ! -L t0.jsonl ] || { echo "::error::t0.jsonl came with the checkout"; exit 1; }
           python -I -m checkseal seal-skillscan \
             --report "$REPORT" \
             --bundle "/tmp/skills/$SKILL_PATH" \
@@ -54,30 +55,35 @@ jobs:
             --runner fleet
 
       - name: Mint the public T2 keyless seal
+        id: sign
         run: |
           name="$(python -I .github/stored_name.py t0.jsonl subject.manifest.json "")"
+          [ ! -e skillscan.sigstore.json ] && [ ! -L skillscan.sigstore.json ] || { echo "::error::skillscan.sigstore.json came with the checkout"; exit 1; }
+          folder="$(mktemp -d signed.XXXXXX)"  # for the seal alone: if a later step fails, all of it is uploaded
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
           python -I -m checkseal seal-keyless \
             --store t0.jsonl \
             --subject subject.manifest.json \
             "--name=$name" \
             --kind skill_bundle \
             --media-type application/vnd.checkseal.bundle-manifest+json \
-            --out skillscan.unverified.sigstore.json
+            --out "$folder/skillscan.unverified.sigstore.json"
 
       # --authentic-only: a scan that found something is a result to publish, not a broken
       # seal. Signature, identity, subject digest and the agent-tooling rules still decide.
       - name: Self-verify the bundle (full Verifier Contract)
         id: verify
         env:
+          FOLDER: ${{ steps.sign.outputs.folder }}
           EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-skillscan.yml@${{ github.ref }}
           EXPECTED_ISSUER: https://token.actions.githubusercontent.com
         run: |
-          python -I -m checkseal verify-keyless skillscan.unverified.sigstore.json \
+          python -I -m checkseal verify-keyless "$FOLDER/skillscan.unverified.sigstore.json" \
             --subject subject.manifest.json \
             --identity "$EXPECTED_IDENTITY" \
             --issuer "$EXPECTED_ISSUER" \
             --authentic-only
-          mv -- skillscan.unverified.sigstore.json skillscan.sigstore.json  # the plain name means: checked
+          mv -- "$FOLDER/skillscan.unverified.sigstore.json" skillscan.sigstore.json  # the plain name means: checked
 
       - name: Upload the T2 seal + subject manifest
         id: upload
@@ -93,11 +99,12 @@ jobs:
       # not pass or could not run (Sigstore out of reach), keep it, but only as unverified. If only the
       # upload above failed, try once more; a new name, because the first may be taken. The job still fails.
       - name: Keep a signed seal that was not uploaded
-        if: ${{ always() && steps.upload.outcome != 'success' && hashFiles('skillscan.unverified.sigstore.json', 'skillscan.sigstore.json') != '' }}
+        if: ${{ always() && steps.upload.outcome != 'success' && steps.sign.outputs.folder != '' && hashFiles(format('{0}/**', steps.sign.outputs.folder), 'skillscan.sigstore.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          include-hidden-files: true  # a seal that never got its name is there in one
           name: ${{ steps.verify.outcome == 'success' && 'skillscan-t2-seal-second-upload' || 'skillscan-t2-seal-unverified' }}
           path: |
-            skillscan.unverified.sigstore.json
+            ${{ steps.sign.outputs.folder }}/
             skillscan.sigstore.json
             subject.manifest.json

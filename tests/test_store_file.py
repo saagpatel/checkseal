@@ -312,11 +312,13 @@ def test_what_an_error_from_the_lock_means(store, tmp_path, monkeypatch, system,
 
 @needs_flock
 @pytest.mark.parametrize("fd", ["/dev/fd/{}", "/proc/self/fd/{}"])
-def test_an_open_file_has_no_path_to_be_replaced_at(store, tmp_path, fd):
+def test_an_open_file_has_no_path_to_be_replaced_at(store, tmp_path, monkeypatch, fd):
     with open(tmp_path / "store", "rb") as fh:
         name = fd.format(fh.fileno())
         if not os.path.exists(name):
             pytest.skip("this system has no such names")
+        monkeypatch.setattr(os.path, "realpath", lambda *_a, **_k: "/proc/1/fd")  # as on Linux
+        name = files.place_of(name)
         files.fcntl.flock(fh, files.fcntl.LOCK_SH)
         os.replace(tmp_path / "store", tmp_path / "moved")
         assert _ids(JsonlSealStore(name)) == [1]

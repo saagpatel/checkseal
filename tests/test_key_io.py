@@ -53,7 +53,7 @@ def test_private_key_is_written_where_fchmod_is_missing(tmp_path, monkeypatch):
     monkeypatch.delattr(os, "fchmod")
     path = tmp_path / "private.pem"
     signer = LocalKeySigner.generate()
-    write_private_pem(signer, str(path))
+    assert write_private_pem(signer, str(path)) is None
     assert load_private_signer(str(path)).keyid == signer.keyid
     if os.name == "posix":
         assert os.stat(path).st_mode & 0o777 == 0o600
@@ -101,6 +101,38 @@ def test_keygen_leaves_no_private_key_when_the_public_one_fails(tmp_path):
     assert not key.exists()
     pub_dir.mkdir()
     assert main(command) == 0
+
+
+def test_keygen_cleans_up_where_an_empty_file_has_no_number_yet(tmp_path, monkeypatch):
+    # As on FAT and exFAT: the number of a file changes with its first bytes.
+    real = os.fstat
+
+    def fstat(fd):
+        found = real(fd)
+        return found if found.st_size else os.stat_result([found[0], found[1] + 1, *found[2:]])
+
+    def fail(*_args):
+        raise OSError("no space left on device")
+
+    key = tmp_path / "k.pem"
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr("checkseal.sign.local.write_public_pem", fail)
+    assert main(["keygen", "--out", str(key), "--pub", str(tmp_path / "k.pub.pem")]) == 2
+    assert not key.exists()
+
+
+@pytest.mark.parametrize("numbers", [True, False])  # used again, or different at every look
+def test_only_our_own_key_is_cleaned_up(tmp_path, monkeypatch, capsys, numbers):
+    key = tmp_path / "k.pem"
+
+    def fail(*_args):
+        key.write_bytes(b"someone else's")
+        monkeypatch.setattr(os.path, "samestat", lambda *_stats: numbers)
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr("checkseal.sign.local.write_public_pem", fail)
+    assert main(["keygen", "--out", str(key), "--pub", str(tmp_path / "p.pem")]) == 2
+    assert key.read_bytes() == b"someone else's" and str(key) in capsys.readouterr().err
 
 
 def test_keygen_refuses_one_path_for_both_keys(tmp_path):
