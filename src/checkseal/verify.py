@@ -41,6 +41,9 @@ from .trust import check_invariant_e1, render_trust_floor, trust_floor
 # Runs the check's gate against config_ref and returns True iff it still enforces.
 ReExecutor = Callable[[CheckEntry], bool]
 
+# How far a log time may lie ahead of this computer's clock and still count as "now".
+_CLOCK_TOLERANCE_SECONDS = 300
+
 
 @dataclass
 class EntryFinding:
@@ -379,10 +382,12 @@ def _freshness(bundle_json: str, *, max_age_seconds: int | None, now: float | No
         return False, "freshness bound requested but the log time is not covered by the log's signature"
     current = now if now is not None else time.time()
     age = current - integrated
+    if age < -_CLOCK_TOLERANCE_SECONDS:
+        return False, f"the log time is {int(-age)}s ahead of this computer; check this computer's clock"
     if age <= max_age_seconds:
         return (
             True,
-            f"fresh: signed {int(age)}s ago, within {max_age_seconds}s "
+            f"fresh: signed {max(0, int(age))}s ago, within {max_age_seconds}s "
             "(not-after bound; not-before unprovable)",
         )
     return False, f"STALE: signed {int(age)}s ago, exceeds {max_age_seconds}s bound"
