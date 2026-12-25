@@ -5,6 +5,8 @@ name: Publish to PyPI
 on:
   push:
     tags: ["v*"]
+  # A trial start by hand runs the tests, the build and the install check, and never publishes.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -88,9 +90,14 @@ jobs:
       - name: Require the tag to match the package version
         env:
           TAG: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
         run: |
           version="$(uv version --short)"
           module_version="$(sed -n 's/^ *__version__ = "\(.*\)"$/\1/p' src/checkseal/__init__.py | tail -n 1)"
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "Trial start: only the two version numbers are compared, not a tag"
+            TAG="v$version"
+          fi
           test "$TAG" = "v$version" || { echo "::error::tag $TAG does not match project version $version"; exit 1; }
           test "$module_version" = "$version" || { echo "::error::__version__ $module_version does not match $version"; exit 1; }
 
@@ -178,6 +185,7 @@ jobs:
   publish:
     name: Publish to PyPI
     needs: [test, build, install]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: pypi
@@ -212,6 +220,7 @@ jobs:
   confirm:
     name: Confirm what PyPI lists
     needs: [build, publish]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions: {}
