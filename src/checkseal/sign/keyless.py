@@ -42,13 +42,22 @@ def _import_sigstore() -> Any:
         raise VCRError(_SIGSTORE_HINT) from exc
 
 
-def sign_statement_keyless(statement: dict[str, Any], *, identity_token: str | None = None) -> str:
+def _require_text(what: str, value: object) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise VCRError(f"the {what} must be a text that is not empty")
+
+
+def sign_statement_keyless(statement: dict[str, Any] | bytes, *, identity_token: str | None = None) -> str:
     """Sign an in-toto Statement keyless and return a Sigstore bundle (JSON str).
+
+    Bytes are signed as they are. Without a token, the one of the surrounding job is used.
 
     The bundle's enclosed DSSE payload is the in-toto Statement, so a T2 seal
     covers the same bytes a T1 ``.intoto.jsonl`` would. The bundle also carries
     the Fulcio cert and the Rekor inclusion proof as verification material.
     """
+    if isinstance(identity_token, str):
+        _require_text("identity token", identity_token)
     _import_sigstore()
     from sigstore.dsse import Statement
     from sigstore.errors import Error as SigstoreError
@@ -56,7 +65,7 @@ def sign_statement_keyless(statement: dict[str, Any], *, identity_token: str | N
     from sigstore.sign import ClientTrustConfig, SigningContext  # type: ignore[attr-defined]
 
     try:
-        raw_token = identity_token or detect_credential()
+        raw_token = detect_credential() if identity_token is None else identity_token
         if raw_token is None:  # pragma: no cover - CI/OIDC only
             raise VCRError("no ambient OIDC credential; pass identity_token or run in an OIDC context")
         token = raw_token if isinstance(raw_token, IdentityToken) else IdentityToken(raw_token)
@@ -66,7 +75,7 @@ def sign_statement_keyless(statement: dict[str, Any], *, identity_token: str | N
         ctx = SigningContext.from_trust_config(ClientTrustConfig.production())
 
         # sigstore signs the bytes it is given, so give it the ones a T1 seal would cover.
-        stmt = Statement(canonical_bytes(statement))
+        stmt = Statement(statement if isinstance(statement, bytes) else canonical_bytes(statement))
         with ctx.signer(token) as signer:
             bundle = signer.sign_dsse(stmt)
     except SigstoreError as exc:
@@ -99,6 +108,8 @@ def verify_bundle_keyless(
     Raises KeylessVerificationError when sigstore refuses the seal, and a plain
     VCRError when it could not decide (malformed bundle, no trust root).
     """
+    _require_text("identity", expected_identity)
+    _require_text("issuer", expected_issuer)
     _import_sigstore()
     from sigstore.errors import Error as SigstoreError
     from sigstore.errors import VerificationError

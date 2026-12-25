@@ -58,13 +58,15 @@
         return der.slice(der.length - 32); // raw key is the trailing 32 bytes of the SPKI
       }
 
-      let envelope, keyRaw;
-      let artifactBytes = null;
+      async function get(url) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`could not load ${url} (${response.status})`);
+        return response;
+      }
 
       async function load() {
-        envelope = parseSealFile(await (await fetch(SEAL_URL)).arrayBuffer());
-        keyRaw = pemToRaw(await (await fetch(KEY_URL)).text());
-        await run();
+        const envelope = parseSealFile(await (await get(SEAL_URL)).arrayBuffer());
+        return { envelope, publicKeyRaw: pemToRaw(await (await get(KEY_URL)).text()) };
       }
 
       function floorClass(f) { return f === 2 ? "f2" : f === 1 ? "f1" : "f0"; }
@@ -76,9 +78,7 @@
         return node;
       }
 
-      async function run() {
-        const r = await verifySeal({ envelope, artifactBytes, publicKeyRaw: keyRaw });
-        const card = document.getElementById("card");
+      function show(card, r) {
         card.replaceChildren();
         const summary = text("div", "", "note");
         summary.append("signature: ");
@@ -104,12 +104,26 @@
           "Not checked in the browser (run the CheckSeal CLI for the full contract): " + r.notChecked.join("; ") + ".";
       }
 
-      document.getElementById("artifact").addEventListener("change", async (ev) => {
-        const f = ev.target.files[0];
-        if (f) { artifactBytes = new Uint8Array(await f.arrayBuffer()); await run(); }
-      });
+      const loading = load();
+      let newest = 0;
 
-      load().catch((e) => (document.getElementById("card").textContent = "Failed to load seal: " + oneLine(e.message)));
+      // Check one file, or with none only the seal. What was shown before goes first, so no
+      // verdict stands beside a file that it is not about, and only the newest run may draw.
+      async function check(file) {
+        const number = ++newest;
+        const card = document.getElementById("card");
+        card.replaceChildren(document.createTextNode("Checking…"));
+        try {
+          const [seal, content] = await Promise.all([loading, file ? file.arrayBuffer() : null]);
+          const r = await verifySeal({ ...seal, artifactBytes: content && new Uint8Array(content) });
+          if (number === newest) show(card, r);
+        } catch (e) {
+          if (number === newest) card.replaceChildren(text("p", `not verified: ${oneLine(e.message)}`, "no"));
+        }
+      }
+
+      document.getElementById("artifact").addEventListener("change", (ev) => check(ev.target.files[0]));
+      await check();
     </script>
   </body>
 </html>

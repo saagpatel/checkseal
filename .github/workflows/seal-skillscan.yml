@@ -80,6 +80,7 @@ jobs:
           mv -- skillscan.unverified.sigstore.json skillscan.sigstore.json  # the plain name means: checked
 
       - name: Upload the T2 seal + subject manifest
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           if-no-files-found: error
@@ -88,13 +89,15 @@ jobs:
             skillscan.sigstore.json
             subject.manifest.json
 
-      # Signing has already left its public log entry. If the check did not pass or could not run
-      # (Sigstore out of reach), keep the file, but only as unverified. The job still fails.
-      - name: Keep a signed seal that was not verified
-        if: ${{ always() && steps.verify.outcome != 'success' && hashFiles('skillscan.unverified.sigstore.json') != '' }}
+      # Signing has already left its public log entry, so the file must not get lost. If the check did
+      # not pass or could not run (Sigstore out of reach), keep it, but only as unverified. If only the
+      # upload above failed, try once more; a new name, because the first may be taken. The job still fails.
+      - name: Keep a signed seal that was not uploaded
+        if: ${{ always() && steps.upload.outcome != 'success' && hashFiles('skillscan.unverified.sigstore.json', 'skillscan.sigstore.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: skillscan-t2-seal-unverified
+          name: ${{ steps.verify.outcome == 'success' && 'skillscan-t2-seal-second-upload' || 'skillscan-t2-seal-unverified' }}
           path: |
             skillscan.unverified.sigstore.json
+            skillscan.sigstore.json
             subject.manifest.json

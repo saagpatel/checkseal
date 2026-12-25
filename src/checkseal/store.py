@@ -23,12 +23,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
-from .digest import canonical_bytes
+from .digest import StrPath, canonical_bytes
 from .files import append_whole, read_whole
 from .json_utils import loads_unique_json
 from .model import Authority, CheckEntry, Subject, VCRError, _require, check_ran_at
@@ -151,7 +152,7 @@ def _line(rid: int, result: CheckResult, payload: str, *, durable: bool) -> byte
     row = {
         "id": rid,
         "payload": payload,
-        "source_trust": result.entry.provenance.authority.value,
+        "source_trust": str(result.entry.provenance.authority),
         "durable": durable,
         "created_at": result.entry.runtime.ran_at,
     }
@@ -161,8 +162,8 @@ def _line(rid: int, result: CheckResult, payload: str, *, durable: bool) -> byte
 class JsonlSealStore(SealStore):
     """A single-file append-only JSONL store. stdlib only."""
 
-    def __init__(self, path: str) -> None:
-        self._path = path
+    def __init__(self, path: StrPath) -> None:
+        self._path = os.fspath(path)
 
     def append(self, result: CheckResult, *, durable: bool = True) -> int:
         return self._add([result], durable=durable, only_new=False)[0]

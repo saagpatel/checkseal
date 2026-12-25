@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from typing import Any
+
+StrPath = str | os.PathLike[str]
 
 
 def canonical_bytes(obj: Any) -> bytes:
@@ -26,7 +29,7 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def sha256_file(path: str, *, chunk: int = 1 << 20) -> str:
+def sha256_file(path: StrPath, *, chunk: int = 1 << 20) -> str:
     """Stream a file through sha256 without loading it whole."""
     h = hashlib.sha256()
     with open(path, "rb") as fh:

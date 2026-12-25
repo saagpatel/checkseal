@@ -21,7 +21,7 @@ import shlex
 
 from new_store import create_store
 
-from checkseal.files import check_outputs
+from checkseal.files import check_outputs, write_atomic
 from checkseal.model import one_line
 from checkseal.operantj import ingest_operant_j_receipt
 from checkseal.seal import assemble, sign_local
@@ -53,8 +53,7 @@ def main() -> None:
     if signer is not None:
         predicate = assemble(store, subject)
         seal = sign_local(predicate, signer, public=False)
-        with open(args.out, "w", encoding="utf-8") as fh:
-            fh.write(seal.to_intoto_jsonl() + "\n")
+        write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
         print(f"sealed {len(entries)} observed judge checks for {shown} (T1) -> {args.out}")
     else:
         print(f"populated store with {len(entries)} observed judge checks for {shown} -> {args.store}")
