@@ -22,6 +22,7 @@ import argparse
 import json
 
 from checkseal.digest import sha256_file, sha256_hex
+from checkseal.files import check_outputs
 from checkseal.model import (
     Authority,
     Check,
@@ -55,6 +56,10 @@ def main() -> None:
     ap.add_argument("--store", required=True)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
+    check_outputs(
+        {"--store": args.store, "--out": args.out},
+        {"--subject": args.subject, "--rights": args.rights, "--key": args.key},
+    )
 
     # Read once, so the evidence digest belongs to the record that was checked.
     with open(args.rights, "rb") as fh:

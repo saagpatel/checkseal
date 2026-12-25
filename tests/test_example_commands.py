@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from checkseal.sign.local import LocalKeySigner, write_private_pem
+
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "examples" / "artifacts"
 RECEIPT = ARTIFACTS / "operant-j-gemini-refusal-probe.vcr.jsonl"
@@ -58,9 +60,16 @@ def test_the_harness_example_prints_a_command_that_can_be_pasted(tmp_path):
 @pytest.mark.parametrize(
     "example", ["seal_operant_j_run.py", "seal_harness_config.py", "seal_field_manual.py"]
 )
-def test_a_bad_key_leaves_no_store_behind(tmp_path, example):
-    key, store, out = tmp_path / "bad.pem", tmp_path / "store", tmp_path / "out"
-    key.write_text("not a key")
+@pytest.mark.parametrize("fault", ["bad key", "out is the key", "store is the key", "out is the store"])
+def test_a_refused_run_changes_nothing(tmp_path, example, fault):
+    key, store, out = tmp_path / "k.pem", tmp_path / "store", tmp_path / "out"
+    if fault == "bad key":
+        key.write_text("not a key")
+    else:
+        write_private_pem(LocalKeySigner.generate(), str(key))
+    out = {"out is the key": key, "out is the store": store}.get(fault, out)
+    store = key if fault == "store is the key" else store
+    content = key.read_bytes()
     arguments = HARNESS if example == "seal_harness_config.py" else ["--receipt", str(RECEIPT)]
     if example == "seal_field_manual.py":
         manual, rights = tmp_path / "manual.md", tmp_path / "rights.json"
@@ -71,6 +80,7 @@ def test_a_bad_key_leaves_no_store_behind(tmp_path, example):
         arguments = ["--subject", str(manual), "--name", "n", "--rights", str(rights)]
     done = _run(tmp_path, example, arguments + ["--key", str(key), "--store", str(store), "--out", str(out)])
     assert done.returncode != 0
-    assert "private key" in done.stderr
-    assert not store.exists()
-    assert not out.exists()
+    assert ("private key" if fault == "bad key" else "same file") in done.stderr
+    assert key.read_bytes() == content
+    assert not (tmp_path / "store").exists()
+    assert not (tmp_path / "out").exists()
