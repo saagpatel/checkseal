@@ -52,15 +52,41 @@ jobs:
           uv sync --locked --all-extras
           uv run --no-sync pytest -q
 
+      # uv build resolves the build backend on its own, outside uv.lock. These constraints
+      # pin hatchling and everything it needs to the locked versions and hashes, so the
+      # same tag builds the same files later too.
+      - name: Take the build tool versions and hashes from uv.lock
+        run: |
+          uv export --locked --extra dev --no-emit-project --quiet --output-file "$RUNNER_TEMP/build-constraints.txt"
+          grep -q '^hatchling==' "$RUNNER_TEMP/build-constraints.txt"
+
       - name: Build wheel and sdist
-        run: uv build --no-create-gitignore --out-dir dist
+        run: |
+          uv build --build-constraints "$RUNNER_TEMP/build-constraints.txt" --require-hashes \
+            --no-create-gitignore --out-dir dist
+
+      - name: Install the built wheel with its vl extra in an empty environment
+        run: |
+          smoke="$(mktemp -d)"
+          uv venv --quiet "$smoke/venv"
+          uv pip install --quiet --python "$smoke/venv/bin/python" "$(ls "$PWD"/dist/*.whl)[vl]"
+          "$smoke/venv/bin/python" - <<'PY'
+          from importlib.metadata import metadata
+
+          import checkseal
+          import verification_ledger  # only the vl extra brings this in
+
+          assert "vl" in (metadata("checkseal").get_all("Provides-Extra") or [])
+          print("checkseal", checkseal.__version__, "installs with its vl extra")
+          PY
 
       - name: Reproducible-build check (rebuild from a fresh clone, compare SHA-256)
         run: |
           mkdir -p supply-chain
           rebuild="$(mktemp -d)"
           git clone --quiet . "$rebuild/src"
-          (cd "$rebuild/src" && uv build --no-create-gitignore --out-dir "$rebuild/dist")
+          (cd "$rebuild/src" && uv build --build-constraints "$RUNNER_TEMP/build-constraints.txt" \
+            --require-hashes --no-create-gitignore --out-dir "$rebuild/dist")
           (cd dist && sha256sum ./*) | sort -k2 > "$rebuild/ref.sums"
           (cd "$rebuild/dist" && sha256sum ./*) | sort -k2 > "$rebuild/new.sums"
           diff "$rebuild/ref.sums" "$rebuild/new.sums" || { echo "::error::rebuild differs from the first build"; exit 1; }
