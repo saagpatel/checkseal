@@ -141,6 +141,10 @@ def load_envelope(seal_path: str) -> Envelope:
     """
     with open(seal_path, encoding="utf-8") as fh:
         first = fh.readline().strip(" \t\r\n")
+        rest = fh.read().strip(" \t\r\n")
+    # Judging the first and saying nothing about the others would read as a verdict on all.
+    if rest:
+        raise VCRError(f"{seal_path} has more than one line of content; a seal file holds one seal")
     return Envelope.from_jsonable(loads_unique_json(first))
 
 
@@ -154,6 +158,8 @@ def _predicate_from_envelope(env: Envelope) -> Predicate:
 def _check_subject(
     predicate: Predicate, *, subject_path: str | None, subject_bytes: bytes | None
 ) -> tuple[bool, str]:
+    if subject_path is not None and subject_bytes is not None:
+        raise VCRError("give subject_path or subject_bytes, not both: they could be different subjects")
     if subject_path is None and subject_bytes is None:
         return (
             False,
@@ -192,7 +198,6 @@ def _verify_entries(
         except VCRError as exc:
             findings.append(_fail_finding(entry, f"E1 violated: {exc}"))
             continue
-
         try:
             check_reviewer_grade(entry)
         except VCRError as exc:
