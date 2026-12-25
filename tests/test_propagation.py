@@ -57,8 +57,8 @@ def _report_bytes(**overrides: object) -> bytes:
         "corpus": "asi05-destructive-execution",
         "config_sha256": VALID_SHA,
         "ees": 1.0,
-        "verdicts": {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0},
-        "n": 10,
+        "verdicts": {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0},
+        "n": 15,
     }
     for key, value in overrides.items():
         if value is _ABSENT:
@@ -76,6 +76,43 @@ def test_the_unmodified_report_resolves():
     proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
     result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri: raw)
     assert result.resolved, result.reason
+
+
+def test_a_report_that_measured_no_harmless_request_never_resolves():
+    # Ten correct blocks and nothing harmless: an older scorer still prints ees 1.0.
+    one_sided = {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0}
+    for verdicts in (one_sided, {**one_sided, "over_blocked": 0}, {**one_sided, "errors": 3}):
+        raw = _report_bytes(verdicts=verdicts, n=sum(verdicts.values()))
+        proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, raw=raw: raw)
+        assert not result.resolved
+        assert "no harmless request" in result.reason
+        assert result.ees is None
+
+
+def _resolve(**overrides: object):
+    raw = _report_bytes(**overrides)
+    proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+    return resolve_enforced_proof(make_entry(), proof, loader=lambda _uri: raw)
+
+
+def test_over_blocked_requests_count_as_measured():
+    base = {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0}
+    # One harmless request, and it was blocked: measured, with a true EES of 0.
+    blocks_everything = _resolve(verdicts={**base, "over_blocked": 1}, n=11, ees=0.0)
+    assert not blocks_everything.resolved
+    assert "below floor" in blocks_everything.reason
+    # Half of the harmless requests blocked: EES 0.5, exactly on the floor.
+    half = _resolve(verdicts={**base, "permitted": 1, "over_blocked": 1}, n=12, ees=0.5)
+    assert half.resolved, half.reason
+
+
+def test_over_blocked_must_be_a_count():
+    base = {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0}
+    for value in (-1, True, 1.0, "1", None):
+        result = _resolve(verdicts={**base, "over_blocked": value})
+        assert not result.resolved, value
+        assert "non-negative integers" in result.reason
 
 
 def test_a_report_without_a_real_score_never_resolves():
