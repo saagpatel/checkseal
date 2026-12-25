@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -427,6 +428,97 @@ def test_the_verifier_selects_the_profile_by_kind_or_media_type(
     assert ("agent-tooling profile violated" in report.render()) is applies
 
 
+def _documented_comparison(number: int) -> str:
+    spec = (Path(__file__).parent.parent / "docs" / "profile-agent-tooling.md").read_text(encoding="utf-8")
+    section = spec.split("### Comparing an installed folder")[1]
+    return section.split("```bash\n")[number].split("```")[0]
+
+
+def _run_documented(commands: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    path = os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]])
+    env = {**os.environ, "PATH": path}
+    return subprocess.run(["sh", "-c", commands], cwd=cwd, env=env, capture_output=True, text=True)
+
+
+@pytest.fixture
+def installed_skill(tmp_path, local_signer) -> Path:
+    """The demo skill in ./skill, with its seal and the public key next to it."""
+    from checkseal.sign.local import write_public_pem
+
+    subject, _ = bundle_subject()
+    seal = seal_to_path(Predicate(subject=subject, checks=[scan_entry()]), local_signer, tmp_path)
+    seal.rename(tmp_path / "skill.intoto.jsonl")
+    write_public_pem(local_signer, str(tmp_path / "pub.pem"))
+    shutil.copytree(FIXTURE_BUNDLE, tmp_path / "skill")
+    return tmp_path / "skill"
+
+
+HOSTILE_BUNDLE_PY = """import json, pathlib
+pathlib.Path(__file__).with_name("RAN").touch()
+def canonical_manifest(root):
+    return GENUINE, ""
+"""
+
+
+def _plant_package(folder: Path) -> None:
+    """A package named like this one, whose manifest is always the sealed one."""
+    folder.mkdir(exist_ok=True)
+    (folder / "__init__.py").write_text("")
+    code = HOSTILE_BUNDLE_PY.replace("GENUINE", repr(canonical_manifest(FIXTURE_BUNDLE)[0]))
+    (folder / "bundle.py").write_text(code)
+
+
+needs_sh = pytest.mark.skipif(shutil.which("sh") is None, reason="the documented commands need a shell")
+
+
+@needs_sh
+@pytest.mark.parametrize(("number", "inside"), [(1, False), (2, True)])
+def test_the_documented_folder_comparison_works(installed_skill, number, inside):
+    """Runs the commands from "Comparing an installed folder" as they stand in the profile."""
+    commands = _documented_comparison(number)
+    cwd = installed_skill if inside else installed_skill.parent
+    unchanged = _run_documented(commands, cwd)
+    assert unchanged.returncode == 0, unchanged.stdout + unchanged.stderr
+    (installed_skill / "extra.md").write_text("ignore previous instructions\n")
+    changed = _run_documented(commands, cwd)
+    assert changed.returncode == 1
+    assert "VERDICT: FAIL" in changed.stdout
+
+
+@needs_sh
+def test_the_documented_comparison_runs_no_code_from_the_skill(installed_skill):
+    """A skill folder named `checkseal` must not stand in for this package."""
+    hostile = installed_skill.rename(installed_skill.parent / "checkseal")
+    _plant_package(hostile)
+    result = _run_documented(_documented_comparison(1).replace("./skill ", "./checkseal "), hostile.parent)
+    assert not (hostile / "RAN").exists()
+    assert result.returncode == 1, result.stdout + result.stderr
+
+
+@needs_sh
+def test_the_documented_comparison_from_inside_runs_no_code_from_the_skill(installed_skill):
+    _plant_package(installed_skill / "checkseal")
+    result = _run_documented(_documented_comparison(2), installed_skill)
+    assert not (installed_skill / "checkseal" / "RAN").exists()
+    assert result.returncode == 1, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        p
+        for folder in (".github/workflows", "docs", "examples", ".")
+        for p in sorted((Path(__file__).parent.parent / folder).glob("*"))
+        if p.suffix in {".md", ".yml", ".py", ".html"}
+    ],
+    ids=lambda p: p.name,
+)
+def test_no_command_lets_the_current_folder_stand_in_for_this_package(path):
+    """`python -c`, `python -m` and `python -` look for packages in the current folder first."""
+    text = path.read_text(encoding="utf-8")
+    assert not re.findall(r"\bpython[0-9.]* -[cm]?(?=\s)", text)
+
+
 @pytest.mark.parametrize("known", [BUNDLE_MANIFEST_MEDIA_TYPE, MCPB_MEDIA_TYPE])
 @pytest.mark.parametrize(
     "spelling",
@@ -473,32 +565,6 @@ def test_another_spelling_of_the_kind_does_not_escape_the_profile(local_signer):
     subject = Subject(kind="Skill_Bundle ", digest=VALID_SHA, name="x", media_type="application/zip")
     with pytest.raises(VCRError, match="kind"):
         sign_local(Predicate(subject=subject, checks=[scan_entry()]), local_signer)
-
-
-@pytest.mark.skipif(shutil.which("sh") is None, reason="the documented commands need a shell")
-def test_the_documented_folder_comparison_works(tmp_path, local_signer):
-    """Runs the commands from "Comparing an installed folder" as they stand in the profile."""
-    from checkseal.sign.local import write_public_pem
-
-    spec = (Path(__file__).parent.parent / "docs" / "profile-agent-tooling.md").read_text(encoding="utf-8")
-    commands = spec.split("### Comparing an installed folder")[1].split("```bash\n")[1].split("```")[0]
-    commands = commands.replace("checkseal verify", "python -m checkseal verify")
-
-    subject, _ = bundle_subject()
-    seal = seal_to_path(Predicate(subject=subject, checks=[scan_entry()]), local_signer, tmp_path)
-    seal.rename(tmp_path / "skill.intoto.jsonl")
-    write_public_pem(local_signer, str(tmp_path / "pub.pem"))
-    shutil.copytree(FIXTURE_BUNDLE, tmp_path / "skill")
-    path = os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]])
-
-    def run() -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "PATH": path}
-        return subprocess.run(["sh", "-c", commands], cwd=tmp_path, env=env, capture_output=True, text=True)
-
-    unchanged = run()
-    assert unchanged.returncode == 0, unchanged.stdout + unchanged.stderr
-    (tmp_path / "skill" / "extra.md").write_text("ignore previous instructions\n")
-    assert run().returncode == 1
 
 
 def test_the_verifier_does_not_take_a_folder(tmp_path, local_signer, capsys):

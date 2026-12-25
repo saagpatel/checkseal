@@ -44,7 +44,7 @@ jobs:
 
       - name: Ingest the vendored report (identity re-derived from the cloned bytes)
         run: |
-          python -m checkseal seal-skillscan \
+          python -I -m checkseal seal-skillscan \
             --report "$REPORT" \
             --bundle "/tmp/skills/$SKILL_PATH" \
             --store t0.jsonl \
@@ -53,7 +53,7 @@ jobs:
 
       - name: Mint the public T2 keyless seal
         run: |
-          python -m checkseal seal-keyless \
+          python -I -m checkseal seal-keyless \
             --store t0.jsonl \
             --subject subject.manifest.json \
             --name "$NAME" \
@@ -68,7 +68,7 @@ jobs:
           EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-skillscan.yml@${{ github.ref }}
           EXPECTED_ISSUER: https://token.actions.githubusercontent.com
         run: |
-          python -m checkseal verify-keyless skillscan.sigstore.json \
+          python -I -m checkseal verify-keyless skillscan.sigstore.json \
             --subject subject.manifest.json \
             --identity "$EXPECTED_IDENTITY" \
             --issuer "$EXPECTED_ISSUER" \

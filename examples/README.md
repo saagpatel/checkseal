@@ -25,7 +25,7 @@ supports.
 ## Verify it yourself
 
 ```bash
-PYTHONPATH=src python -m checkseal verify examples/artifacts/field-manual.intoto.jsonl \
+checkseal verify examples/artifacts/field-manual.intoto.jsonl \
   --subject /path/to/session-42-field-manual.md \
   --pubkey examples/artifacts/field-manual.verify-key.pem
 ```
@@ -78,7 +78,7 @@ channel before attempting signature verification; generating a new key will not
 verify the existing seal. With that key:
 
 ```bash
-PYTHONPATH=src python -m checkseal verify examples/artifacts/harness-config.intoto.jsonl \
+checkseal verify examples/artifacts/harness-config.intoto.jsonl \
   --subject examples/artifacts/harnessbench-semantic-clean-room.config-manifest.json \
   --pubkey /path/to/matching-public-key.pem \
   --proof-root .

@@ -240,12 +240,26 @@ seal. It does not open a manifest, does not look for the files listed in it, and
 when `--subject` is a folder. So a PASS with a manifest that came with the seal says nothing about
 the folder on your disk.
 
-To check your folder, build its manifest yourself and verify against that file:
+To check your folder, build its manifest yourself and verify against that file. Write the manifest
+outside the folder. The shell creates the file first, so inside the folder it would be listed in its
+own manifest, and the verdict would be FAIL. From the folder that contains `skill`:
 
 ```bash
-python -c 'import sys; from checkseal.bundle import canonical_manifest as m; sys.stdout.buffer.write(m(sys.argv[1])[0])' ./skill > installed.json
+python -I -c 'import sys; from checkseal.bundle import canonical_manifest as m; sys.stdout.buffer.write(m(sys.argv[1])[0])' ./skill > installed.json
 checkseal verify skill.intoto.jsonl --subject installed.json --pubkey pub.pem
 ```
+
+From inside the skill folder, with the seal and the key next to that folder:
+
+```bash
+python -I -c 'import sys; from checkseal.bundle import canonical_manifest as m; sys.stdout.buffer.write(m(sys.argv[1])[0])' . > ../installed.json
+checkseal verify ../skill.intoto.jsonl --subject ../installed.json --pubkey ../pub.pem
+```
+
+Keep the `-I`. Without it Python looks for `checkseal` in the current folder first, so a skill could
+bring its own `checkseal` package, run its code and report the manifest you hoped for. Running
+CheckSeal as a module (`-m checkseal`) needs it as well. `-I` also ignores packages installed with
+`pip install --user`, so use the `python` of the environment that holds CheckSeal.
 
 If a file was changed, added, removed or renamed, the manifest is different and the verdict is FAIL.
 To see which file, compare `installed.json` with the manifest that came with the seal. What the

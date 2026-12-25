@@ -68,7 +68,7 @@ jobs:
           if [ -n "$CS_MEDIA_TYPE" ]; then
             media=("--media-type=$CS_MEDIA_TYPE")
           fi
-          python -m checkseal seal-keyless \
+          python -I -m checkseal seal-keyless \
             --store "$CS_STORE" \
             --subject "$CS_SUBJECT" \
             --name "$CS_NAME" \
@@ -94,7 +94,7 @@ jobs:
             esac
             proof=(--proof-root "$root")
           fi
-          python -m checkseal verify-keyless seal.sigstore.json \
+          python -I -m checkseal verify-keyless seal.sigstore.json \
             --subject "$CS_SUBJECT" \
             --identity "$CS_IDENTITY" \
             --issuer "https://token.actions.githubusercontent.com" \

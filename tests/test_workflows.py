@@ -77,9 +77,9 @@ def _verify(repo: Path, monkeypatch, entry, *, proof_root: str = "", signed_body
         CS_PROOF_ROOT=proof_root,
     )
     assert code == 0, output
-    assert arguments is not None and arguments[:2] == ["-m", "checkseal"]
+    assert arguments is not None and arguments[:3] == ["-I", "-m", "checkseal"]
     monkeypatch.chdir(repo)
-    return main(arguments[2:])
+    return main(arguments[3:])
 
 
 def _enforced(repo: Path, **report):
@@ -156,7 +156,7 @@ def _sign_arguments(repo: Path, kind: str, media_type: str) -> list[str]:
     )
     assert code == 0, output
     assert arguments is not None
-    return arguments[2:]
+    return arguments[3:]
 
 
 @pytest.mark.parametrize(

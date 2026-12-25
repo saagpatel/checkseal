@@ -52,7 +52,7 @@ jobs:
 
       - name: Mint the public T2 keyless seal
         run: |
-          python -m checkseal seal-keyless \
+          python -I -m checkseal seal-keyless \
             --store hc.jsonl \
             --subject "$SUBJECT" \
             --name "$NAME" \
@@ -65,7 +65,7 @@ jobs:
           EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-harness-config.yml@${{ github.ref }}
           EXPECTED_ISSUER: https://token.actions.githubusercontent.com
         run: |
-          python -m checkseal verify-keyless harness-config.sigstore.json \
+          python -I -m checkseal verify-keyless harness-config.sigstore.json \
             --subject "$SUBJECT" \
             --identity "$EXPECTED_IDENTITY" \
             --issuer "$EXPECTED_ISSUER" \

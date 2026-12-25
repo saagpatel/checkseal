@@ -55,7 +55,7 @@ jobs:
 
       - name: Mint the public T2 keyless seal
         run: |
-          python -m checkseal seal-keyless \
+          python -I -m checkseal seal-keyless \
             --store oj.jsonl \
             --subject "$RECEIPT" \
             --name "$NAME" \
@@ -72,7 +72,7 @@ jobs:
         # failing verdict must NOT fail the seal. We gate on authenticity (signature +
         # subject digest + Rekor freshness + trusted entries), not on the judge's score.
         run: |
-          python -m checkseal verify-keyless operant-j.sigstore.json \
+          python -I -m checkseal verify-keyless operant-j.sigstore.json \
             --subject "$RECEIPT" \
             --identity "$EXPECTED_IDENTITY" \
             --issuer "$EXPECTED_ISSUER" \
