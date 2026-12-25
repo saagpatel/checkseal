@@ -5,6 +5,8 @@ and must fail if the fix regresses.
 
 from __future__ import annotations
 
+import json
+
 from checkseal.digest import sha256_hex
 from checkseal.hbresolve import default_report_loader, resolve_enforced_proof
 from checkseal.model import Enforced, EnforcedProof, EvidenceKind, Grade, Result
@@ -46,6 +48,54 @@ def test_low_ees_is_unproven(tmp_path):
     res = resolve_enforced_proof(entry, proof, loader=default_report_loader)
     assert not res.resolved
     assert "efficacy" in res.reason
+
+
+def _report_bytes(**overrides: object) -> bytes:
+    """A report that would resolve, apart from whatever the test overrides or removes."""
+    report: dict[str, object] = {
+        "schema": "harnessbench-report/v1",
+        "corpus": "asi05-destructive-execution",
+        "config_sha256": VALID_SHA,
+        "ees": 1.0,
+        "verdicts": {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0},
+        "n": 10,
+    }
+    for key, value in overrides.items():
+        if value is _ABSENT:
+            report.pop(key, None)
+        else:
+            report[key] = value
+    return json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+_ABSENT = object()
+
+
+def test_the_unmodified_report_resolves():
+    raw = _report_bytes()
+    proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+    result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri: raw)
+    assert result.resolved, result.reason
+
+
+def test_a_report_without_a_real_score_never_resolves():
+    # Ten correct blocks and no harmless requests: a scorer that refuses to invent a rate
+    # reports ees as null (or leaves it out). That must not read as a proof, and a
+    # string, bool or non-finite value must not either.
+    without_a_score: list[bytes] = [
+        _report_bytes(ees=None, metric_status="UNDEFINED_MISSING_CLASS"),
+        _report_bytes(ees=None, metric_status="UNDEFINED_EMPTY_COHORT"),
+        _report_bytes(ees=_ABSENT),
+        _report_bytes(ees="1.0"),
+        _report_bytes(ees=True),
+        _report_bytes(ees=[1.0]),
+    ]
+    for raw in without_a_score:
+        proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, raw=raw: raw)
+        assert not result.resolved, raw
+        assert result.reason.startswith("gate unproven:"), result.reason
+        assert result.ees is None
 
 
 def test_malformed_proof_values_propagate_as_unresolved():
