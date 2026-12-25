@@ -63,7 +63,10 @@ a symlinked directory hides reachable content from the manifest, and a link out 
 makes the digest depend on out-of-tree state; a bundle that needs a link must ship real files.
 Manifest paths are **NFC-normalized**, so the digest does not depend on the producer's
 filesystem normalization (APFS vs HFS+/archive round-trips); two files whose paths normalize to
-the same key are refused as an ambiguous identity.
+the same key are refused as an ambiguous identity. **What cannot be read is refused**: a file or
+directory that cannot be opened, and anything that is neither a file nor a directory, such as a
+named pipe. Only the excluded noise may be unreadable, and only real directories named `.git` or
+`__pycache__` count as noise; a file or symlink with that name does not.
 
 The manifest JSON is itself the publishable evidence artifact: per-file inspectable, and
 recomputable by any verifier (or a browser) from the installed tree.

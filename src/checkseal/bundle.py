@@ -26,7 +26,9 @@ bundle that needs a link must ship real files.
 
 from __future__ import annotations
 
+import stat
 import unicodedata
+from collections.abc import Iterator
 from pathlib import Path
 
 from .digest import canonical_bytes, sha256_file, sha256_hex
@@ -38,6 +40,37 @@ _EXCLUDE_NAMES = {".DS_Store"}
 _EXCLUDE_DIRS = {".git", "__pycache__"}
 
 
+def _content_files(base: Path) -> Iterator[Path]:
+    """Every regular file that belongs to the identity.
+
+    Written out rather than using ``Path.rglob``, which skips a directory it cannot read
+    without a word. Anything that cannot be looked at raises VCRError here.
+    """
+    pending = [base]
+    while pending:
+        directory = pending.pop()
+        try:
+            found = [(path, path.lstat().st_mode) for path in sorted(directory.iterdir())]
+        except OSError as exc:
+            rel = directory.relative_to(base).as_posix()
+            raise VCRError(f"bundle directory {rel} could not be read: {exc}") from exc
+        for path, mode in found:
+            rel = path.relative_to(base).as_posix()
+            if stat.S_ISLNK(mode):
+                raise VCRError(
+                    f"bundle contains a symlink ({rel}); symlinks are refused — "
+                    "identity must cover exactly the tree's own bytes, and a symlinked "
+                    "directory would hide reachable content from the manifest"
+                )
+            if stat.S_ISDIR(mode):
+                if path.name not in _EXCLUDE_DIRS:
+                    pending.append(path)
+            elif not stat.S_ISREG(mode):
+                raise VCRError(f"bundle entry {rel} is neither a file nor a directory; refusing to skip it")
+            elif path.name not in _EXCLUDE_NAMES:
+                yield path
+
+
 def canonical_manifest(root: str | Path) -> tuple[bytes, str]:
     """Return (manifest_bytes, sha256_hex) for a directory-shaped bundle.
 
@@ -45,33 +78,24 @@ def canonical_manifest(root: str | Path) -> tuple[bytes, str]:
     does not depend on the producer's filesystem normalization) to the sha256
     of that file's bytes; serialization is the library-wide canonical encoding,
     so the digest is reproducible from the tree alone, independent of machine
-    paths. Any symlink in the tree raises VCRError (see module doc).
+    paths. Any symlink in the tree raises VCRError (see module doc), and so does
+    anything that cannot be read: a partial manifest would be a wrong identity.
     """
     base = Path(root).resolve()
     if not base.is_dir():
         raise VCRError(f"bundle root is not a directory: {base}")
     manifest: dict[str, str] = {}
-    for p in sorted(base.rglob("*")):
-        rel = p.relative_to(base)
-        if any(part in _EXCLUDE_DIRS for part in rel.parts):
-            continue
-        if p.is_symlink():
-            raise VCRError(
-                f"bundle contains a symlink ({rel.as_posix()}); symlinks are refused — "
-                "identity must cover exactly the tree's own bytes, and a symlinked "
-                "directory would hide reachable content from the manifest"
-            )
-        if not p.is_file() or p.name in _EXCLUDE_NAMES:
-            continue
-        key = unicodedata.normalize("NFC", rel.as_posix())
+    for path in _content_files(base):
+        rel = path.relative_to(base).as_posix()
+        key = unicodedata.normalize("NFC", rel)
         if key in manifest:
             raise VCRError(
                 f"bundle has two files whose paths NFC-normalize to {key!r}; refusing an ambiguous identity"
             )
         try:
-            manifest[key] = sha256_file(str(p))
+            manifest[key] = sha256_file(str(path))
         except OSError as exc:
-            raise VCRError(f"bundle file {rel.as_posix()} became unreadable: {exc}") from exc
+            raise VCRError(f"bundle file {rel} could not be read: {exc}") from exc
     if not manifest:
         raise VCRError(f"bundle at {base} has no content files; refusing an empty identity")
     raw = canonical_bytes(manifest)
