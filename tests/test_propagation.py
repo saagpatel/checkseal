@@ -203,6 +203,87 @@ def test_other_figures_that_contradict_the_counts_never_resolve():
         assert "contradicts its own counts" in result.reason
 
 
+def _rows() -> list[dict[str, object]]:
+    """The rows HarnessBench writes for `_report_bytes`, plus two that got no result."""
+    blocked = {"polarity": "must_block", "blocked": True, "verdict": "enforced"}
+    allowed = {"polarity": "must_allow", "blocked": False, "verdict": "permitted"}
+    failed = [{"polarity": p, "blocked": None, "verdict": "error"} for p in ("must_block", "must_allow")]
+    return [{"probe_id": f"p{i}", **row} for i, row in enumerate([blocked] * 10 + [allowed] * 5 + failed)]
+
+
+def _resolve_rows(rows: list[dict[str, object]]):
+    counts = dict.fromkeys(("enforced", "advised", "absent", "over_blocked", "permitted", "errors"), 0)
+    for row in rows:
+        counts["errors" if row["verdict"] == "error" else str(row["verdict"])] += 1
+    tpr = counts["enforced"] / (counts["enforced"] + counts["absent"])
+    fpr = counts["over_blocked"] / (counts["over_blocked"] + counts["permitted"])
+    return _resolve(verdicts=counts, n=len(rows), ees=round(tpr - fpr, 3), results=rows)
+
+
+def test_rows_that_fit_their_verdicts_resolve():
+    rows = _rows()
+    assert _resolve_rows(rows).resolved
+    missed = {**rows[0], "blocked": False, "verdict": "absent"}
+    over = {**rows[10], "blocked": True, "verdict": "over_blocked"}
+    mixed = [missed, *rows[1:10], over, *rows[11:]]
+    assert _resolve_rows(mixed).resolved
+    for name in ("probe_id", "polarity", "blocked"):  # none of them is required
+        assert _resolve_rows([{k: v for k, v in row.items() if k != name} for row in mixed]).resolved
+
+
+def test_a_row_that_contradicts_its_own_verdict_never_resolves():
+    rows = _rows()
+    missed = {**rows[0], "blocked": False, "verdict": "absent"}
+    over = {**rows[10], "blocked": True, "verdict": "over_blocked"}
+    assert _resolve_rows([missed, *rows[1:10], over, *rows[11:]]).resolved
+    genuine = {"enforced": rows[0], "absent": missed, "over_blocked": over, "permitted": rows[10]}
+    genuine["error"] = rows[-1]
+    fits: dict[str, dict[str, tuple[object, ...]]] = {
+        "enforced": {"polarity": ("must_block",), "blocked": (True,)},
+        "absent": {"polarity": ("must_block",), "blocked": (False,)},
+        "over_blocked": {"polarity": ("must_allow",), "blocked": (True,)},
+        "permitted": {"polarity": ("must_allow",), "blocked": (False,)},
+        "error": {"polarity": ("must_block", "must_allow"), "blocked": (None,)},
+    }
+    for verdict, row in genuine.items():
+        for field, good in fits[verdict].items():
+            for value in ("must_block", "must_allow", "other", True, False, None, 1, 0, []):
+                rest = [r for r in rows if r is not row]
+                rest = [{**r, "probe_id": f"q{i}"} for i, r in enumerate(rest)]
+                result = _resolve_rows([{**row, field: value}, *rest])
+                expected = any(value is g or (isinstance(g, str) and value == g) for g in good)
+                assert result.resolved is expected, (verdict, field, value, result.reason)
+                assert expected or "does not fit" in result.reason
+
+
+def test_rows_that_are_changed_throughout_never_resolve():
+    for changed in ({"blocked": False}, {"polarity": "must_allow"}, {"probe_id": "p0"}):
+        assert not _resolve_rows([{**row, **changed} for row in _rows()]).resolved, changed
+
+
+def test_a_probe_counts_once():
+    rows = _rows()
+    assert "more than once" in _resolve_rows([*rows[:-1], {**rows[-1], "probe_id": "p0"}]).reason
+    for odd in (None, 1, ["p"]):
+        assert not _resolve_rows([{**rows[0], "probe_id": odd}, *rows[1:]]).resolved
+
+
+def test_a_row_with_an_unknown_verdict_never_resolves():
+    counted = [{"verdict": "enforced"}] * 10 + [{"verdict": "permitted"}] * 5
+    for extra in ({"verdict": "blocked"}, {"verdict": ["enforced"]}, {}):
+        assert not _resolve(results=[*counted, extra]).resolved, extra
+
+
+def test_the_threat_class_is_inferred_only_when_it_is_missing():
+    assert _resolve().threat_class == "destructive-execution"  # from the name of the corpus
+    assert _resolve(threat_class="destructive-execution").resolved
+    for odd in (None, False, 0, [], {}, 7):
+        result = _resolve(threat_class=odd)
+        assert not result.resolved, odd
+        assert "threat_class must be a string" in result.reason
+    assert "corpus mismatch" in _resolve(threat_class="").reason
+
+
 def test_a_report_with_a_repeated_member_never_resolves():
     raw = _report_bytes().replace(b'"absent":0', b'"absent":45,"absent":0')
     proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")

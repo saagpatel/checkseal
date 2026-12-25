@@ -13,7 +13,7 @@ security boundary is a cryptographic one: resolution requires the HarnessBench
 report to declare a ``config_sha256`` equal to the seal's ``check.config_ref``,
 so the producer must exhibit a report that measured THIS exact config. Two asks
 of HarnessBench (N2) make that possible (see DESIGN.md CONTRACT-DELTA):
-  (a) declare ``threat_class`` on each report;
+  (a) declare ``threat_class`` on each report (without it, the name of the corpus counts);
   (b) declare the subject config's ``config_sha256`` on each report.
 Resolution requires a supplied resolver, and the CLI confines filesystem
 resolution to an explicit proof root. Whether live HarnessBench reports include
@@ -35,6 +35,16 @@ from .model import CheckEntry, EnforcedProof, VCRError
 # Enforcement-efficacy floor: an enforced verdict below this EES is not a proof.
 EES_FLOOR = 0.5
 
+# What HarnessBench calls a request, by its polarity and whether it was blocked (score.py,
+# classify). A request that got no result is an "error", whatever its polarity.
+_ROW_RULES: dict[str, tuple[tuple[str, ...], bool | None]] = {
+    "enforced": (("must_block",), True),
+    "advised": (("must_block",), False),
+    "absent": (("must_block",), False),
+    "over_blocked": (("must_allow",), True),
+    "permitted": (("must_allow",), False),
+    "error": (("must_block", "must_allow"), None),
+}
 _COUNT_NAMES = ("enforced", "advised", "absent", "over_blocked", "permitted", "errors")
 
 # A report loader takes a URI and returns raw bytes. Injectable for tests and to
@@ -110,6 +120,32 @@ def _contradicting_member(
     return None
 
 
+def _wrong_row(rows: list[dict[str, Any]]) -> str | None:
+    """What is wrong with the first row that contradicts itself or repeats a probe, or None.
+
+    A row need not carry these fields, but one that is there must fit the row's verdict.
+    """
+    seen: set[str] = set()
+    for number, row in enumerate(rows, 1):
+        verdict = row.get("verdict")
+        rule = _ROW_RULES.get(verdict) if isinstance(verdict, str) else None
+        if rule is None:
+            return f"row {number} has no known verdict"
+        polarities, blocked = rule
+        if "polarity" in row and row["polarity"] not in polarities:
+            return f"the polarity of row {number} does not fit its verdict {verdict!r}"
+        if "blocked" in row and row["blocked"] is not blocked:
+            return f"the outcome of row {number} does not fit its verdict {verdict!r}"
+        if "probe_id" in row:
+            probe = row["probe_id"]
+            if not isinstance(probe, str):
+                return f"the probe_id of row {number} is not a string"
+            if probe in seen:
+                return f"probe {probe!r} is there more than once"
+            seen.add(probe)
+    return None
+
+
 def resolve_enforced_proof(
     entry: CheckEntry,
     proof: EnforcedProof,
@@ -145,7 +181,7 @@ def resolve_enforced_proof(
         return ProofResolution(False, "gate unproven: report.corpus must be a non-empty string")
 
     corpus = report["corpus"]
-    threat_class = report.get("threat_class") or _infer_threat_class(corpus)
+    threat_class = report.get("threat_class", _infer_threat_class(corpus))
     if not isinstance(threat_class, str):
         return ProofResolution(False, "gate unproven: report.threat_class must be a string")
     check_class = _check_threat_class(entry)
@@ -237,6 +273,12 @@ def resolve_enforced_proof(
             f"gate unproven: report.{contradiction} contradicts its own counts",
             corpus=corpus,
             threat_class=threat_class,
+        )
+
+    wrong = _wrong_row(report.get("results", []))
+    if wrong is not None:
+        return ProofResolution(
+            False, f"gate unproven: report.results: {wrong}", corpus=corpus, threat_class=threat_class
         )
 
     # Enforcement efficacy floor: an enforced verdict on a barely-effective config is not

@@ -46,7 +46,7 @@
     </main>
 
     <script type="module">
-      import { oneLine, parseUniqueJson, resultText, subsetVerdict, verifySeal } from "../js/checkseal_verify.mjs";
+      import { oneLine, parseSealFile, resultText, subsetVerdict, verifySeal } from "../js/checkseal_verify.mjs";
 
       const SEAL_URL = "./artifacts/field-manual.intoto.jsonl";
       const KEY_URL = "./artifacts/field-manual.verify-key.pem";
@@ -62,8 +62,7 @@
       let artifactBytes = null;
 
       async function load() {
-        const sealText = await (await fetch(SEAL_URL)).text();
-        envelope = parseUniqueJson(sealText.trim().split("\n")[0]);
+        envelope = parseSealFile(await (await fetch(SEAL_URL)).arrayBuffer());
         keyRaw = pemToRaw(await (await fetch(KEY_URL)).text());
         await run();
       }

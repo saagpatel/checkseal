@@ -166,7 +166,8 @@ test("malformed entries and tampered payloads produce failed reports", async () 
 
 test("the report names the rules it does not apply", async () => {
   const r = await verifySeal({ envelope: null, artifactBytes: new Uint8Array() });
-  for (const words of ["profile rules", "E1", "config_ref", "grade C needs operator authority", "agent-tooling",
+  for (const words of ["profile rules", "E1", "config_ref", "grade C needs operator authority",
+    "reviewer-id only with grade C", "agent-tooling",
     "Rekor", "log time", "signer's certificate"]) {
     assert.ok(renderReport(r).includes(words), words);
   }
@@ -237,7 +238,7 @@ async function pageText(files, artifactBytes) {
     createElement: () => new Element(),
     createTextNode: (value) => value,
   };
-  const fetch = async (url) => ({ text: async () => files[url.endsWith(".pem") ? "key" : "seal"] });
+  const fetch = async (url) => new Response(files[url.endsWith(".pem") ? "key" : "seal"]);
   const names = script.match(/import \{([^}]*)\} from "\.\.\/js\/checkseal_verify\.mjs";/);
   const body = script.replace(names[0], "").replace(/load\(\)\.catch/, "return load().catch");
   const module = await import("./checkseal_verify.mjs");
@@ -296,4 +297,25 @@ test("text from the seal cannot add lines or turn the text around in the report"
   const card = await pageText({ seal: "x\u202e\u2028", key }, b64(f.artifact_b64));
   assert.match(card.textContent, /^Failed to load seal: /);
   assert.doesNotMatch(card.textContent, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+});
+
+test("a seal file is read exactly as the command line reads it", async () => {
+  const f = fixture();
+  const line = JSON.stringify(f.envelope);
+  const bytes = (...parts) => Buffer.concat(parts.map((part) => Buffer.from(part)));
+  const key = `-----BEGIN PUBLIC KEY-----\n${f.pubkey_raw_b64}\n-----END PUBLIC KEY-----\n`;
+  const genuine = { "plain": bytes(line), "line end": bytes(line, "\n"), "CRLF": bytes(line, "\r\n"),
+    "blanks around it": bytes(" \t", line, " \t\n \r\n\n") };
+  const refused = { "BOM": bytes([0xef, 0xbb, 0xbf], line), "no-break space": bytes("\u00a0", line),
+    "vertical tab after it": bytes(line, "\v\n"), "UTF-16": Buffer.from(`\ufeff${line}`, "utf16le"),
+    "not UTF-8": bytes(line, "\n", [0xff]), "empty first line": bytes("\n", line), "two seals": bytes(line, "\n", line),
+    "lone CR inside": bytes(line.slice(0, 1), "\r", line.slice(1)), "nothing": bytes("") };
+  for (const [name, seal] of Object.entries(genuine)) {
+    const card = await pageText({ seal, key }, b64(f.artifact_b64));
+    assert.ok(card.textContent.endsWith("browser-checkable subset: PASS"), `${name}: ${card.textContent}`);
+  }
+  for (const [name, seal] of Object.entries(refused)) {
+    const card = await pageText({ seal, key }, b64(f.artifact_b64));
+    assert.match(card.textContent, /^Failed to load seal: /, name);
+  }
 });
