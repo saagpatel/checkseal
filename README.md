@@ -72,8 +72,9 @@ folder that the proof paths in the store are relative to. Use `.` when they star
 the repository root, as in the bundled example. The seal gets the name that is stored with
 the results; a different `name` stops the run. For a skill or an MCP server, give it the `media_type`
 that `checkseal seal-skillscan` recorded in the store. If the check after signing fails
-or cannot run, the job fails and the seal comes as `checkseal-t2-seal-unverified` (if only the upload failed, as `checkseal-t2-seal-second-upload`). Do not
-publish that one before `checkseal verify-keyless` accepts it.
+or cannot run, the job fails and the seal comes as `checkseal-t2-seal-unverified`. Do
+not publish that one before `checkseal verify-keyless` accepts it. If only the upload
+failed, the checked seal comes as `checkseal-t2-seal-second-upload`.
 
 ## What the words mean
 
