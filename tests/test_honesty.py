@@ -14,7 +14,7 @@ import sys
 import pytest
 
 from checkseal.digest import sha256_hex
-from checkseal.hbresolve import default_report_loader, resolve_enforced_proof
+from checkseal.hbresolve import confined_report_loader, default_report_loader, resolve_enforced_proof
 from checkseal.model import Enforced, EnforcedProof, Grade
 from checkseal.seal import assemble, sign_local
 from checkseal.store import CheckResult, JsonlSealStore
@@ -127,3 +127,14 @@ def test_a_proof_address_that_is_a_pipe_does_not_hold_up_the_verifier(tmp_path):
     code = f"from checkseal.hbresolve import default_report_loader as load; load({str(pipe)!r})"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20)
     assert "is not a regular file" in done.stderr
+
+
+def test_a_folder_as_proof_address_leaves_no_descriptor_open(tmp_path):
+    (tmp_path / "folder").mkdir()
+    before = os.open(os.devnull, os.O_RDONLY)
+    os.close(before)
+    with pytest.raises(ValueError, match="not a regular file"):
+        confined_report_loader(str(tmp_path))("folder")
+    after = os.open(os.devnull, os.O_RDONLY)
+    os.close(after)
+    assert after == before

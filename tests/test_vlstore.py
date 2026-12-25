@@ -306,3 +306,6 @@ def test_a_subclass_with_a_read_of_its_own_decides_what_is_sealed(tmp_path, make
             ("review/bad", Authority.INGESTED),
             ("review/ok", Authority.INGESTED),
         ]
+    borrowed = make(str(tmp_path / "other"))
+    borrowed.read = archive.read  # a method of another store is one of its own as well
+    assert borrowed.read_for_subject(subject.digest)[0].check.id == "review/bad"

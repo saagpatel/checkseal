@@ -412,9 +412,11 @@ def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
     finally:
         for temporary in ready.values():
             _remove(temporary)
-    for kept in old.values():
+    for path, kept in old.items():
         if kept is not None:
             _remove(kept)
+            if os.path.lexists(kept):
+                _say(f"checkseal: {path} is written, but its old version could not be removed: {kept}")
 
 
 def _kept(path: str, name: str) -> str | None:

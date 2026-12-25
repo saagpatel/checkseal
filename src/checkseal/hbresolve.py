@@ -66,9 +66,11 @@ _READ = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 
 
 def _read_regular(fd: int, path: str) -> bytes:
+    # First the kind: fdopen refuses a folder, and would then leave the descriptor open.
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ProofError(f"{path} is not a regular file")
     with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-            raise ProofError(f"{path} is not a regular file")
         return fh.read()
 
 

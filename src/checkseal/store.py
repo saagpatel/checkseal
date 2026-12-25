@@ -89,7 +89,8 @@ def results_in(rows: Iterable[T0Record], subject_digest: str) -> list[CheckResul
 
 def reads_its_own_way(store: SealStore, base: type) -> bool:
     """Whether a subclass, or the object itself, has replaced the ``read`` of `base`."""
-    return getattr(store.read, "__func__", None) is not vars(base)["read"]
+    read = store.read
+    return getattr(read, "__func__", None) is not vars(base)["read"] or read.__self__ is not store  # type: ignore[attr-defined]
 
 
 def readable_payload(result: CheckResult) -> str:
