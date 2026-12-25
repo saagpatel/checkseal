@@ -721,3 +721,54 @@ def test_the_old_file_is_put_back_or_kept_and_named(tmp_path, monkeypatch, capsy
         held.pop("manifest", None)
         [(kept, content)] = held.items()
         assert content == b"old" and kept in said
+
+
+@pytest.mark.parametrize("links", [True, False])
+@pytest.mark.parametrize("old_is_link", [False, True])
+def test_a_taken_backup_name_is_left_alone(tmp_path, monkeypatch, links, old_is_link):
+    new, real, taken = _pair(tmp_path, "A"), checkseal.files._temporary_beside, []  # noqa: SLF001
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"not ours")
+    if old_is_link:
+        (tmp_path / "target").write_bytes(b"old")
+        _ = [(os.unlink(path), os.symlink(tmp_path / "target", path)) for path in new]
+
+    def beside(path):
+        fd, name = real(path)
+        taken.append(occupied := Path(f"{name}.old"))
+        occupied.symlink_to(victim) if len(taken) == 1 else occupied.write_bytes(b"not ours")
+        return fd, name
+
+    monkeypatch.setattr(checkseal.files, "_temporary_beside", beside)
+    if not links:
+        monkeypatch.setattr(os, "link", _fail)
+    _after_replace(monkeypatch, 1, lambda: None, fails=True)
+    with pytest.raises(OSError, match="no space"):
+        _run(new)
+    assert [(p.is_symlink(), p.read_bytes()) for p in taken] == [(True, b"not ours"), (False, b"not ours")]
+    assert [(Path(p).is_symlink(), Path(p).read_bytes()) for p in new] == [(old_is_link, b"old")] * 2
+
+
+@pytest.mark.parametrize("change", ["link turned", "folder replaced by a link"])
+@pytest.mark.parametrize(
+    ("command", "during"), [(c, "check_outputs") for c in WRITES] + [("seal-keyless", "")]
+)
+def test_what_is_written_is_what_was_checked(tmp_path, signed, monkeypatch, capsys, command, during, change):
+    files, checked, other = _files(tmp_path, command), tmp_path / "checked", tmp_path / "other"
+    _ = checked.mkdir(), other.mkdir(), (tmp_path / "way").symlink_to(checked)
+    files |= {name: tmp_path / "way" / name for name in WRITES[command]}
+    place, name = (checkseal.__main__, during) if during else (checkseal.seal, "sign_keyless")
+    real, turned = getattr(place, name), change == "link turned"
+
+    def then_change(*args, **kwargs):
+        monkeypatch.setattr(place, name, real)
+        done, moved = real(*args, **kwargs), tmp_path / ("way" if turned else "checked")
+        moved.rename(tmp_path / "moved")
+        moved.symlink_to(other)
+        return done
+
+    monkeypatch.setattr(place, name, then_change)
+    assert main(_command(command, files)) == (0 if turned else 2)
+    assert {p.name for p in checked.iterdir()} == ({*WRITES[command]} if turned else set())
+    assert not list(other.iterdir())
+    assert turned or not signed or '\n{"public": "seal"}\n-----END' in capsys.readouterr().err

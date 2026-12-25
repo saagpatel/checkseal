@@ -65,10 +65,10 @@ def main() -> None:
     ap.add_argument("--store", required=True)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
-    check_outputs(
+    args.out = check_outputs(
         {"--store": args.store, "--out": args.out},
         {"--subject": args.subject, "--rights": args.rights, "--key": args.key},
-    )
+    ).get("--out")
 
     signer = load_private_signer(args.key)  # before anything is stored
 

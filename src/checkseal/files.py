@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -48,19 +49,32 @@ _UNSUPPORTED = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL)
 _DESCRIPTOR = re.compile(r"/dev/stdin|/dev/fd/[0-9]+|/proc/self/fd/[0-9]+")
 
 
+class Place(str):
+    """A path whose folder is resolved: a link that is changed later does not lead it elsewhere."""
+
+
+def place_of(path: str) -> Place:
+    """Whatever writes asks this once and then uses only the answer. For a place that was checked it
+    raises if a link has taken the folder's place."""
+    folder = os.path.realpath(_folder(path), strict=True)
+    if isinstance(path, Place) and folder != _folder(path):
+        raise OSError(errno.EBUSY, "its folder was replaced after it was checked; run this again", path)
+    return Place(os.path.join(folder, os.path.basename(path)))
+
+
 def check_outputs(
     outputs: Mapping[str, str | None], inputs: Mapping[str, str | None], *, grows: Collection[str] = ()
-) -> None:
-    """Raise OSError or ValueError unless every output is a writable file of its own.
+) -> dict[str, Place]:
+    """Raise OSError or ValueError unless every output is a writable file of its own. Returns the
+    checked places by option; write only to these.
 
     Both map an option name, for the message, to its path; None means the option was not given.
     `grows` names the outputs that are not replaced but written on, so the file itself has to
     let us. An input may be a folder; then no output may lie inside it, or be a file in it under
     another name (a hard link).
     """
-    given = [(option, path) for option, path in outputs.items() if path is not None]
-    for option, path in given:
-        _check_writable(option, path, grows=option in grows)
+    paths = [(option, path) for option, path in outputs.items() if path is not None]
+    given = [(option, _check_writable(option, path, grows=option in grows)) for option, path in paths]
     others = [(option, path) for option, path in inputs.items() if path]
     for index, (option, path) in enumerate(given):
         for other, other_path in given[index + 1 :] + others:
@@ -68,9 +82,10 @@ def check_outputs(
                 raise ValueError(f"{option} and {other} are the same file: {path!r}")
             if os.path.isdir(other_path) and (_is_inside(path, other_path) or _holds(other_path, path)):
                 raise ValueError(f"{option} lies inside the folder given with {other}: {path!r}")
+    return dict(given)
 
 
-def _check_writable(option: str, path: str, *, grows: bool) -> None:
+def _check_writable(option: str, path: str, *, grows: bool) -> Place:
     separators = tuple(s for s in (os.sep, os.altsep) if s)
     if not path or path.endswith(separators):
         raise ValueError(f"{option} must name a file, not {path!r}")
@@ -79,6 +94,7 @@ def _check_writable(option: str, path: str, *, grows: bool) -> None:
     folder = _folder(path)
     if not os.path.isdir(folder):
         raise FileNotFoundError(errno.ENOENT, f"the folder for {option} does not exist", folder)
+    path = place = place_of(path)
     if grows:
         _refuse_special(option, path)
         if os.path.exists(path):
@@ -88,7 +104,7 @@ def _check_writable(option: str, path: str, *, grows: bool) -> None:
     try:
         linked = stat.S_ISLNK(os.lstat(path).st_mode)  # also refuses a name that is too long
     except FileNotFoundError:
-        return
+        return place
     _refuse_special(option, path)
     if not linked:
         # A read-only file (EACCES) or a running program (ETXTBSY) can still be replaced, except on
@@ -98,6 +114,7 @@ def _check_writable(option: str, path: str, *, grows: bool) -> None:
         except OSError as exc:
             if exc.errno not in (errno.EACCES, errno.ETXTBSY) or os.name == "nt":
                 raise OSError(exc.errno, f"{option} cannot be written ({exc.strerror})", path) from exc
+    return place
 
 
 def _refuse_special(what: str, path: str) -> None:
@@ -193,7 +210,7 @@ def undisturbed(*paths: str) -> Iterator[None]:
     """For a short block that writes these files: it takes its turn at their folders, then signals wait.
     The order is always folders, a store, signals. So the block takes no lock itself, and must not
     stand in one of `written_together`, which has the folders already."""
-    with _signals() as hold, _folders_locked({os.path.realpath(_folder(path)) for path in paths}):
+    with _signals() as hold, _folders_locked({_folder(place_of(path)) for path in paths}):
         hold()
         yield
 
@@ -212,6 +229,7 @@ def write_after(path: str, make: Callable[[], bytes]) -> None:
     lost: it stays in that file, which only its owner can read, or is printed whole. If `make`
     has started but returns nothing, a line says so: what it did in public may stand.
     """
+    path = place_of(path)
     fd, temporary, data, written = -1, "", None, False
     started = False
     with _signals() as hold:
@@ -238,7 +256,11 @@ def _keep_or_say(path: str, fd: int, temporary: str, data: bytes | None, *, writ
         if fd >= 0:
             os.close(fd)
         _remove(temporary)
-    elif not written:
+    elif written and os.path.lexists(temporary):
+        _say(f"checkseal: could not write {path}; the signed seal is in {temporary}")
+    elif written and _is_ours(path, None, data):  # an interrupt just after it worked
+        _say(f"checkseal: interrupted, but the signed seal is in {path}")
+    else:
         text = data.decode("utf-8", errors="replace").rstrip("\n")
         # First print, then tidy up: on a disk that has just gone, that fails as well.
         said = _say(
@@ -247,15 +269,10 @@ def _keep_or_say(path: str, fd: int, temporary: str, data: bytes | None, *, writ
         )
         if said:  # else what is in the file may be all there is
             _remove(temporary)
-    elif os.path.lexists(temporary):
-        _say(f"checkseal: could not write {path}; the signed seal is in {temporary}")
-    else:  # an interrupt just after it worked
-        _say(f"checkseal: interrupted, but the signed seal is in {path}")
 
 
-def _temporary_beside(path: str) -> tuple[int, str]:
-    # realpath, because tempfile would shorten "link/.." without following the link.
-    return tempfile.mkstemp(prefix=".checkseal-", dir=os.path.realpath(_folder(path)))
+def _temporary_beside(place: Place) -> tuple[int, str]:
+    return tempfile.mkstemp(prefix=".checkseal-", dir=_folder(place))
 
 
 def _write_and_sync(fd: int, data: bytes) -> None:
@@ -454,8 +471,7 @@ def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
     The folders stay locked, so two runs for the same files take turns. A store is locked only
     inside the block. Without folder locks a mixture of two runs is found at the end, an error.
     """
-    # Each path is resolved once: a link in it that changes later does not lead elsewhere.
-    places = {path: os.path.join(os.path.realpath(_folder(path)), os.path.basename(path)) for path in files}
+    places = {path: place_of(path) for path in files}
     ready: dict[str, tuple[str, os.stat_result]] = {}
     old: dict[str, str | None] = {}
     with _signals() as hold, _folders_locked({os.path.dirname(p) for p in places.values()}) as locked:
@@ -468,7 +484,7 @@ def written_together(files: Mapping[str, bytes]) -> Iterator[None]:
             yield
             hold()
             for path, (temporary, _made) in ready.items():
-                old[path] = _kept(places[path], f"{temporary}.old")
+                old[path] = _kept(places[path], temporary)
                 os.replace(temporary, places[path])
             for path in files if not locked else ():
                 if not _is_ours(places[path], ready[path][1], files[path]):
@@ -514,27 +530,44 @@ def _folders_locked(folders: Collection[str]) -> Iterator[bool]:
             os.close(fd)
 
 
-def _is_ours(path: str, made: os.stat_result, content: bytes | None = None) -> bool:
+def _is_ours(path: str, made: os.stat_result | None, content: bytes | None = None) -> bool:
     """Whether the file at `path` is the one we made or, if `content` is given, holds the same."""
     try:
-        return os.path.samestat(os.lstat(path), made) or Path(path).read_bytes() == content
+        return (made is not None and os.path.samestat(os.lstat(path), made)) or Path(
+            path
+        ).read_bytes() == content
     except OSError:
         return False
 
 
-def _kept(path: str, name: str) -> str | None:
-    """A second name for the file at `path`, or a copy where there are no hard links."""
-    if not os.path.lexists(path):
-        return None
-    try:
-        os.link(path, name, follow_symlinks=False)
-    except (OSError, NotImplementedError):
+def _kept(path: str, temporary: str) -> str | None:
+    """A second name for the file at `path`, or a copy where there are no hard links. Never one that is
+    taken: linking and creating are both exclusive, and do not follow a link."""
+    name = f"{temporary}.old"
+    while os.path.lexists(path):
         try:
-            shutil.copy2(path, name, follow_symlinks=False)
+            _second(path, name)
+            return name
+        except FileExistsError:
+            name = f"{temporary}.{secrets.token_hex(4)}.old"
+    return None
+
+
+def _second(path: str, name: str) -> None:
+    try:
+        return os.link(path, name, follow_symlinks=False)
+    except (OSError, NotImplementedError):  # if the name is taken, the next one says so as well
+        if os.path.islink(path):
+            return os.symlink(os.readlink(path), name)
+    with open(path, "rb") as old, open(name, "xb", opener=lambda *a: os.open(*a, 0o600)) as new:
+        try:
+            shutil.copyfileobj(old, new)
+            new.flush()
+            shutil.copystat(path, name, follow_symlinks=False)
         except BaseException:
+            new.close()  # Windows removes no open file
             _remove(name)
             raise
-    return name
 
 
 def _put_back(

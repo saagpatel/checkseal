@@ -55,11 +55,12 @@ def _say_done(*lines: object) -> None:
 def _cmd_keygen(args: argparse.Namespace) -> int:
     from .sign.local import LocalKeySigner, write_private_pem, write_public_pem
 
-    check_outputs({"--out": args.out, "--pub": args.pub}, {})
+    places = check_outputs({"--out": args.out, "--pub": args.pub}, {})
+    args.out, args.pub = places["--out"], places.get("--pub")
     if args.pub is not None and os.path.lexists(args.pub):
         raise FileExistsError(errno.EEXIST, "not overwriting an existing file", args.pub)
     signer = LocalKeySigner.generate()
-    with undisturbed(args.out, args.out if args.pub is None else args.pub):
+    with undisturbed(*places.values()):
         write_private_pem(signer, args.out)
         if args.pub is not None:
             try:
@@ -82,7 +83,8 @@ def _protect_proofs(out: str, predicate: Predicate) -> None:
 def _cmd_seal(args: argparse.Namespace) -> int:
     from .sign.local import load_private_signer
 
-    check_outputs({"--out": args.out}, {"--store": args.store, "--subject": args.subject, "--key": args.key})
+    inputs = {"--store": args.store, "--subject": args.subject, "--key": args.key}
+    args.out = check_outputs({"--out": args.out}, inputs)["--out"]
     subject = Subject(
         kind=SubjectKind(args.kind).value,
         digest=sha256_file(args.subject),
@@ -225,11 +227,12 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
 
     if (args.key is None) != (args.out is None):
         raise ValueError("--key and --out must be supplied together")
-    check_outputs(
+    places = check_outputs(
         {"--out": args.out, "--manifest-out": args.manifest_out, "--store": args.store},
         {"--report": args.report, "--bundle": args.bundle, "--key": args.key},
         grows=("--store",),
     )
+    args.out, args.manifest_out, args.store = map(places.get, ("--out", "--manifest-out", "--store"))
 
     with open(args.report, "rb") as fh:
         report_bytes = fh.read()
@@ -300,7 +303,7 @@ def _seal_command(args: argparse.Namespace, subject: Subject, *, archive: bool) 
 def _cmd_seal_keyless(args: argparse.Namespace) -> int:
     from .seal import sign_keyless
 
-    check_outputs({"--out": args.out}, {"--store": args.store, "--subject": args.subject})
+    args.out = check_outputs({"--out": args.out}, {"--store": args.store, "--subject": args.subject})["--out"]
     subject = Subject(
         kind=SubjectKind(args.kind).value,
         digest=sha256_file(args.subject),
