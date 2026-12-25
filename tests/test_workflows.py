@@ -12,7 +12,6 @@ import sys
 import textwrap
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -306,16 +305,16 @@ def test_the_seal_workflow_signs_every_kind_of_subject(repo, monkeypatch, kind, 
     subject = replace(make_subject(BODY), name="n", kind=kind, media_type=media_type or None)
     entry = make_entry(check_id="scan/test", kind=CheckKind.REVIEW, enforced=Enforced.OBSERVED)
     JsonlSealStore(str(repo / "store.jsonl")).append(CheckResult(subject, entry))
-    signed: list[dict[str, Any]] = []
+    signed: list[bytes] = []
 
-    def sign(statement: dict[str, Any], **_kwargs: object) -> str:
+    def sign(statement: bytes, **_kwargs: object) -> str:
         signed.append(statement)
         return "{}"
 
     monkeypatch.setattr("checkseal.sign.keyless.sign_statement_keyless", sign)
     monkeypatch.chdir(repo)
     assert main(_sign_arguments(repo, kind, media_type)) == 0
-    assert signed[0]["predicate"]["subject"] == subject.to_jsonable()
+    assert json.loads(signed[0])["predicate"]["subject"] == subject.to_jsonable()
 
 
 def test_the_media_type_is_passed_as_data(repo):

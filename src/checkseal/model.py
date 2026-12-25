@@ -234,7 +234,7 @@ class Check:
     config_ref: str | None = None  # sha256 hex of the gating config
 
     def to_jsonable(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"id": self.id, "kind": self.kind.value, "version": self.version}
+        d: dict[str, Any] = {"id": self.id, "kind": str(self.kind), "version": self.version}
         if self.config_ref is not None:
             d["config_ref"] = {"sha256": self.config_ref}
         return d
@@ -283,7 +283,7 @@ class Verdict:
     enforced_proof: EnforcedProof | None = None
 
     def to_jsonable(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"result": self.result.value, "enforced": self.enforced.value}
+        d: dict[str, Any] = {"result": str(self.result), "enforced": str(self.enforced)}
         if self.enforced_proof is not None:
             d["enforced_proof"] = self.enforced_proof.to_jsonable()
         return d
@@ -308,8 +308,8 @@ class Evidence:
 
     def to_jsonable(self) -> dict[str, Any]:
         d: dict[str, Any] = {
-            "kind": self.kind.value,
-            "grade": self.grade.value,
+            "kind": str(self.kind),
+            "grade": str(self.grade),
             "digest": {"sha256": self.digest},
         }
         if self.uri is not None:
@@ -337,7 +337,7 @@ class Runtime:
     env_digest: str | None = None  # sha256 hex
 
     def to_jsonable(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"ran_at": self.ran_at, "runner": self.runner.value}
+        d: dict[str, Any] = {"ran_at": self.ran_at, "runner": str(self.runner)}
         if self.duration_ms is not None:
             d["duration_ms"] = self.duration_ms
         if self.env_digest is not None:
@@ -392,7 +392,7 @@ class Provenance:
 
     def to_jsonable(self) -> dict[str, Any]:
         return {
-            "authority": self.authority.value,
+            "authority": str(self.authority),
             "instruction_boundary": {"kind": self.instruction_boundary_kind},
         }
 

@@ -446,7 +446,7 @@ def test_what_a_store_of_another_make_hands_over_is_checked(tmp_path):
     store, subject = JsonlSealStore(str(tmp_path / "t0.jsonl")), make_subject()
     good = CheckResult(subject, make_entry())
     other = CheckResult(make_subject(b"other"), make_entry(check_id="guard/other"))
-    text = replace(good, entry=replace(good.entry, verdict=replace(good.entry.verdict, result="pass")))
+    text = replace(good, entry=replace(good.entry, verdict=replace(good.entry.verdict, result="passed")))
     bad = ([other], [good, other], [], iter(()), None, 7, [good, None], [good.entry], [text], "ab")
     for found in ([good, good], (good,), iter([good]), *bad):
         store.results_for_subject = lambda _digest, found=found: found
