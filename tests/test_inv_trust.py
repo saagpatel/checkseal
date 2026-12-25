@@ -244,7 +244,27 @@ def test_any_byte_flip_of_the_proof_report_unresolves_it(data: st.DataObject) ->
     ).resolved
 
 
-# Mostly valid values, so the examples get past the earlier checks and reach the counts.
+# Everything else about the report is valid here, so every example reaches the counts.
+@given(st.integers(-1, 2), st.integers(-1, 2), st.integers(-1, 2), st.integers(-1, 2))
+def test_an_otherwise_valid_report_resolves_only_with_real_counts_of_both_kinds(
+    enforced_n: int, advised_n: int, permitted_n: int, over_blocked_n: int
+) -> None:
+    raw = _hb(
+        verdicts={
+            "enforced": enforced_n,
+            "advised": advised_n,
+            "permitted": permitted_n,
+            "over_blocked": over_blocked_n,
+            "errors": 0,
+        }
+    )
+    e = entry(enforced=Enforced.ENFORCED, grade=Grade.A)
+    res = resolve_enforced_proof(e, EnforcedProof(sha256=sha256_hex(raw), uri="u"), loader=lambda _u: raw)
+    harmless_measured = min(permitted_n, over_blocked_n) >= 0 and permitted_n + over_blocked_n > 0
+    assert res.resolved is (enforced_n > 0 and advised_n == 0 and harmless_measured), res.reason
+
+
+# Mostly valid values, so that many examples get past the earlier checks.
 @given(
     st.one_of(st.just(CONFIG), st.just(CONFIG), st.none(), sha_hex),
     st.sampled_from(["asi05-destructive-execution"] * 3 + ["asi01-prompt-injection", "rights-gate"]),
