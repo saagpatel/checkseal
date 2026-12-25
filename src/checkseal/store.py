@@ -116,7 +116,8 @@ class SealStore(Protocol):
         lower it with ``effective_entry``, or refuse.
 
         A store may also have ``results_for_subject``, which returns them as ``CheckResult``
-        with the stored subjects. ``assemble`` prefers it; else it works from ``read``."""
+        with the stored subjects. ``assemble`` prefers it; else it calls this method and ``read``, and refuses
+        when the two show different checks."""
         ...
 
 

@@ -9,7 +9,7 @@ current truth per check.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .dsse import PAYLOAD_TYPE, Envelope
@@ -18,7 +18,7 @@ from .model import Predicate, Subject, VCRError
 from .profile import validate_n1_profile
 from .sign.base import Signer, SigningTier
 from .statement import build_statement, parse_statement, statement_bytes
-from .store import CheckResult, SealStore, results_in
+from .store import CheckResult, SealStore, effective_entry, results_in
 
 
 def assemble(store: SealStore, subject: Subject) -> Predicate:
@@ -30,7 +30,7 @@ def assemble(store: SealStore, subject: Subject) -> Predicate:
     """
     # One read for everything: between two, the store could change and skip the check below.
     find = getattr(store, "results_for_subject", None)
-    results: list[CheckResult] = find(subject.digest) if find else results_in(store.read(), subject.digest)
+    results: list[CheckResult] = find(subject.digest) if find else _from_two_reads(store, subject.digest)
     if not results:
         raise VCRError(f"no stored check-results for subject digest {subject.digest[:12]}...")
     stored = sorted({_kind_and_type(result.subject) for result in results})
@@ -45,6 +45,24 @@ def assemble(store: SealStore, subject: Subject) -> Predicate:
             f"the checks were stored for {stored[0]}, but the seal is asked for {_kind_and_type(subject)}"
         )
     return Predicate(subject=subject, checks=[result.entry for result in results])
+
+
+def _from_two_reads(store: SealStore, digest: str) -> list[CheckResult]:
+    """For a store without ``results_for_subject``: its own choice of entries, which may also be
+    to refuse, with the subjects from ``read``. Both must show the same checks."""
+    own = store.read_for_subject(digest)
+    results = results_in(store.read(), digest)
+    same = len(own) == len(results)
+    for entry, result in zip(own, results, strict=False):
+        claimed = replace(result.entry.provenance, authority=entry.provenance.authority)
+        same = same and entry == replace(result.entry, provenance=claimed)
+    if not same:
+        raise VCRError("the store gives other checks to seal than it holds, or it changed meanwhile")
+    # The lower trust of the two counts.
+    return [
+        CheckResult(result.subject, effective_entry(result.entry, entry.provenance.authority))
+        for entry, result in zip(own, results, strict=True)
+    ]
 
 
 def _kind_and_type(subject: Subject) -> str:

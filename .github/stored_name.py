@@ -7,12 +7,13 @@ another. GIVEN is what the person who starts the run typed; it may be empty, or 
 import sys
 
 from checkseal.digest import sha256_file
-from checkseal.store import JsonlSealStore
+from checkseal.store import JsonlSealStore, claimed_subject
 
 store, path, given = sys.argv[1:]
 digest = sha256_file(path)
-subjects = [row.result().subject for row in JsonlSealStore(store).read()]
-names = sorted({subject.name for subject in subjects if subject.digest == digest})
+# A malformed result about another file does not matter here, as in `checkseal seal`.
+rows = [row for row in JsonlSealStore(store).read() if claimed_subject(row.payload) in (digest, None)]
+names = sorted({row.result().subject.name for row in rows})
 if len(names) != 1:
     sys.exit(f"::error::{store} must hold one name for {path!r}, but it holds {names!r}")
 if not names[0].isprintable() or not names[0].strip():

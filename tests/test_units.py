@@ -293,7 +293,7 @@ def test_a_store_that_changes_meanwhile_cannot_skip_the_kind_check(tmp_path, mon
         assemble(store, subject)
 
 
-def test_a_store_of_another_make_is_read_once_and_held_to_the_same_rules(tmp_path):
+def test_a_store_of_another_make_is_held_to_the_same_rules(tmp_path):
     """One that has only the three methods of SealStore."""
     inner, subject = JsonlSealStore(str(tmp_path / "t0.jsonl")), make_subject()
     inner.append(CheckResult(subject, make_entry(authority=Authority.OPERATOR)))
@@ -307,8 +307,7 @@ def test_a_store_of_another_make_is_read_once_and_held_to_the_same_rules(tmp_pat
             raise NotImplementedError
 
         def read(self):
-            rows, self.rows = self.rows, []
-            return rows
+            return self.rows
 
         def read_for_subject(self, digest):
             return [r.result().entry for r in self.read() if r.result().subject.digest == digest]
@@ -318,3 +317,18 @@ def test_a_store_of_another_make_is_read_once_and_held_to_the_same_rules(tmp_pat
     assert entry.provenance.authority is Authority.AGENT
     with pytest.raises(VCRError, match="stored for"):
         assemble(Plain(), _wrong_kind(subject))
+
+    class Refuses(Plain):
+        def read_for_subject(self, digest):
+            raise VCRError("record 2 is damaged")
+
+    class Hides(Plain):
+        def read_for_subject(self, digest):
+            entries = super().read_for_subject(digest)
+            self.rows = []  # the store changes between the two reads
+            return entries
+
+    with pytest.raises(VCRError, match="record 2 is damaged"):
+        assemble(Refuses(), subject)
+    with pytest.raises(VCRError, match="other checks"):
+        assemble(Hides(), subject)

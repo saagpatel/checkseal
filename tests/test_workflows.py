@@ -381,6 +381,18 @@ def test_a_foreign_name_stops_before_the_trial_seal(repo):
     assert not any("seal" in call for call in calls)
 
 
+def test_a_malformed_result_about_another_file_does_not_stop_the_run(repo):
+    store = JsonlSealStore(str(repo / "store.jsonl"))
+    store.append(CheckResult(make_subject(BODY), make_entry(enforced=Enforced.OBSERVED)))
+    store.append(CheckResult(make_subject(b"other"), make_entry(enforced=Enforced.OBSERVED)))
+    text = (repo / "store.jsonl").read_text(encoding="utf-8")
+    first, other = text.splitlines()
+    (repo / "store.jsonl").write_text(f"{first}\n{other.replace('observed', 'nonsense')}\n", encoding="utf-8")
+    script = [sys.executable, "-I", ".github/stored_name.py", "store.jsonl", "artifact", ""]
+    done = subprocess.run(script, cwd=repo, capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout) == (0, make_subject(BODY).name), done.stderr
+
+
 def test_no_workflow_brings_a_name_of_its_own():
     for workflow in ALL:
         text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
