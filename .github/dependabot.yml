@@ -4,6 +4,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The robot does not write a build tool's new version into uv.lock and then ends the whole
+      # run as failed ("No files have changed!"). Raise hatchling by hand; security updates stay on.
+      - dependency-name: hatchling
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
     groups:
       minor-and-patch:
         update-types: [minor, patch]
