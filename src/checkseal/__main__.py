@@ -155,7 +155,11 @@ def _build_loader(proof_root: str | None) -> ReportLoader | None:
     def loader(uri: str) -> bytes:
         cand = uri[len("file://") :] if uri.startswith("file://") else uri
         full = os.path.realpath(cand if os.path.isabs(cand) else os.path.join(root, cand))
-        if full != root and not full.startswith(root + os.sep):
+        try:
+            inside = os.path.commonpath([root, full]) == root
+        except ValueError:  # another drive on Windows
+            inside = False
+        if not inside:
             raise ProofError(f"enforced_proof path escapes --proof-root: {uri!r}")
         return default_report_loader(full)
 

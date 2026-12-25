@@ -186,6 +186,22 @@ def test_a_failed_public_signature_leaves_no_file(tmp_path, monkeypatch):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "t0.jsonl"]
 
 
+def test_the_whole_disk_is_a_valid_proof_root(tmp_path):
+    from checkseal.__main__ import _build_loader
+    from checkseal.hbresolve import ProofError
+
+    report, sibling = tmp_path / "root" / "r.json", tmp_path / "root-two" / "r.json"
+    for path in (report, sibling):
+        path.parent.mkdir()
+        path.write_bytes(b"{}")
+    everything, confined = _build_loader(report.anchor), _build_loader(str(report.parent))
+    assert everything is not None and confined is not None
+    assert everything(str(report)) == confined("r.json") == b"{}"
+    for outside in (str(sibling), "../root-two/r.json"):
+        with pytest.raises(ProofError):
+            confined(outside)
+
+
 @pytest.mark.parametrize("with_manifest", [True, False])
 def test_the_printed_hint_makes_a_seal_that_keeps_the_subject(tmp_path, capsys, with_manifest):
     import shlex
