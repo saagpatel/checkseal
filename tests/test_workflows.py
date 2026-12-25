@@ -200,7 +200,10 @@ def test_the_trial_seal_is_the_one_that_gets_signed_and_checked(repo):
         CS_MEDIA_TYPE="a/b",
     )
     assert signed is not None
-    assert trial[3 : trial.index("--key")] == signed[3 : signed.index("--out")]
+    assert (
+        trial[trial.index("--store") : trial.index("--key")]
+        == signed[signed.index("--store") : signed.index("--out")]
+    )
     check = next(call for call in calls if "verify" in call)
     _, final, _ = _run(
         _script("seal.yml", "checkseal verify-keyless"),
