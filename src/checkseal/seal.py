@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
+from .digest import canonical_bytes
 from .dsse import PAYLOAD_TYPE, Envelope
 from .json_utils import loads_unique_json
 from .model import Predicate, Subject, VCRError, check_ran_at
@@ -33,9 +34,10 @@ def assemble(store: SealStore, subject: Subject) -> Predicate:
     if find is not None and _age(store, "results_for_subject") <= min(
         _age(store, "read_for_subject"), _age(store, "read")
     ):
-        results: list[CheckResult] = find(subject.digest)
+        found = find(subject.digest)
     else:  # an inherited one knows nothing of what a newer method lowers or refuses
-        results = _from_two_reads(store, subject.digest)
+        found = _from_two_reads(store, subject.digest)
+    results = _checked(found, subject.digest)
     if not results:
         raise VCRError(f"no stored check-results for subject digest {subject.digest[:12]}...")
     stored = sorted({_kind_and_type(result.subject) for result in results})
@@ -52,6 +54,20 @@ def assemble(store: SealStore, subject: Subject) -> Predicate:
     return Predicate(subject=subject, checks=[result.entry for result in results])
 
 
+def _checked(found: Any, digest: str) -> list[CheckResult]:
+    """Read what any make of store handed over as if from a file. All must be about this digest."""
+    try:
+        texts = [canonical_bytes(result.to_jsonable()) for result in found]
+        results = [CheckResult.from_jsonable(loads_unique_json(text)) for text in texts]
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise VCRError(f"the store handed over something that is not a check result: {exc}") from exc
+    for result in results:
+        if result.subject.digest != digest:
+            what = f"check {result.entry.check.id!r} for the digest {result.subject.digest}"
+            raise VCRError(f"the store handed over {what}, but the seal is for {digest}")
+    return results
+
+
 def _age(store: SealStore, name: str) -> int:
     """How far back a method was defined: on the object itself, in its class, in an older one.
     Oldest of all is one that no class has, such as a method passed on by ``__getattr__``."""
@@ -62,7 +78,7 @@ def _age(store: SealStore, name: str) -> int:
 def _from_two_reads(store: SealStore, digest: str) -> list[CheckResult]:
     """For a store without a ``results_for_subject`` of its own: its choice of entries, which may also be
     to refuse, with the subjects from ``read``. Both must show the same checks."""
-    own = store.read_for_subject(digest)
+    own = list(store.read_for_subject(digest))
     results = results_in(store.read(), digest)
     same = len(own) == len(results)
     for entry, result in zip(own, results, strict=False):

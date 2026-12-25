@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
@@ -439,3 +440,15 @@ def test_the_newest_way_of_a_store_to_give_its_checks_counts(tmp_path, make, tru
     assert entry.provenance.authority is trust
     with pytest.raises(VCRError, match="stored for"):
         assemble(store, _wrong_kind(subject))
+
+
+def test_what_a_store_of_another_make_hands_over_is_checked(tmp_path):
+    store, subject = JsonlSealStore(str(tmp_path / "t0.jsonl")), make_subject()
+    good = CheckResult(subject, make_entry())
+    other = CheckResult(make_subject(b"other"), make_entry(check_id="guard/other"))
+    text = replace(good, entry=replace(good.entry, verdict=replace(good.entry.verdict, result="pass")))
+    bad = ([other], [good, other], [], iter(()), None, 7, [good, None], [good.entry], [text], "ab")
+    for found in ([good, good], (good,), iter([good]), *bad):
+        store.results_for_subject = lambda _digest, found=found: found
+        with pytest.raises(VCRError) if any(found is b for b in bad) else nullcontext():
+            assert set(assemble(store, subject).checks) == {good.entry}
