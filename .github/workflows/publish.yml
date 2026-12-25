@@ -1,0 +1,208 @@
+name: Publish to PyPI
+
+# The PyPI trusted publisher for checkseal is bound to this file name
+# (publish.yml) and the `pypi` environment. Renaming either breaks publishing.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# One run at a time per tag. A shared group would drop a waiting release when a third
+# tag arrives.
+concurrency:
+  group: pypi-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+# Naming the shell turns on pipefail. Without it a failure inside a pipe goes unnoticed.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Same uv as CI.
+  UV_VERSION: "0.13.9"
+
+# Tests and the install check run other people's code. That code never runs on the machine
+# that builds the files or on the one that publishes them; the install check gets a copy.
+# The build job reports the hashes of what it built as job outputs, which no later job can
+# change, and publish uploads only files that match them.
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: false
+
+      # Installing the project would let uv fetch a build tool of its own choice, so the
+      # locked hatchling from the dev extra builds it. A plain install, not an editable one:
+      # that needs nothing outside the lock file, and it is what users get.
+      - name: Test with the locked dependencies
+        run: |
+          uv sync --locked --all-extras --no-install-project
+          uv pip install --python .venv/bin/python --no-build-isolation --no-deps .
+          uv run --no-sync pytest -q
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Test the JavaScript verifier
+        run: PATH="$PWD/.venv/bin:$PATH" node --test js/
+
+  build:
+    name: Build and reproduce
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.record.outputs.sums }}
+      dist_id: ${{ steps.dist.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Require the tag to match the package version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(uv version --short)"
+          module_version="$(sed -n 's/^ *__version__ = "\(.*\)"$/\1/p' src/checkseal/__init__.py | tail -n 1)"
+          test "$TAG" = "v$version" || { echo "::error::tag $TAG does not match project version $version"; exit 1; }
+          test "$module_version" = "$version" || { echo "::error::__version__ $module_version does not match $version"; exit 1; }
+
+      # uv build resolves the build backend on its own, outside uv.lock. These constraints
+      # pin hatchling and everything it needs to the locked versions and hashes, so the
+      # same tag builds the same files later too.
+      - name: Take the build tool versions and hashes from uv.lock
+        run: |
+          uv export --locked --extra dev --no-emit-project --quiet --output-file "$RUNNER_TEMP/build-constraints.txt"
+          grep -q '^hatchling==' "$RUNNER_TEMP/build-constraints.txt"
+
+      - name: Build wheel and sdist
+        run: |
+          uv build --build-constraints "$RUNNER_TEMP/build-constraints.txt" --require-hashes \
+            --no-create-gitignore --out-dir dist
+
+      - name: Rebuild from a fresh clone and require the same files
+        run: |
+          rebuild="$(mktemp -d)"
+          git clone --quiet . "$rebuild/src"
+          (cd "$rebuild/src" && uv build --build-constraints "$RUNNER_TEMP/build-constraints.txt" \
+            --require-hashes --no-create-gitignore --out-dir "$rebuild/dist")
+          diff --recursive dist "$rebuild/dist"
+
+      - name: Record what was built
+        id: record
+        run: |
+          test "$(find dist -mindepth 1 | wc -l)" -eq 2
+          sums="$(cd dist && sha256sum -- *.whl *.tar.gz)"
+          { echo "sums<<END"; echo "$sums"; echo "END"; } | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: dist
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
+
+  install:
+    name: Install the wheel with its vl extra
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.dist_id }}
+          path: dist/
+
+      - name: Require exactly the two files the build job recorded
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          printf '%s\n' "$SUMS" > "$RUNNER_TEMP/SHA256SUMS"
+          test "$(grep -cE '^[0-9a-f]{64}  checkseal-[^/ ]+$' "$RUNNER_TEMP/SHA256SUMS")" -eq 2
+          cd dist
+          # find also lists hidden entries, and a folder or a link is not a file.
+          test "$(find . -mindepth 1 | sort)" = "$(sed 's|^[0-9a-f]*  |./|' "$RUNNER_TEMP/SHA256SUMS" | sort)"
+          test -z "$(find . -mindepth 1 ! -type f)"
+          shasum -a 256 --check --strict "$RUNNER_TEMP/SHA256SUMS"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Install in an empty environment and import what the extra brings
+        run: |
+          uv venv --quiet venv
+          uv pip install --quiet --python venv/bin/python "$(ls "$PWD"/dist/*.whl)[vl]"
+          venv/bin/python - <<'PY'
+          from importlib.metadata import metadata
+
+          import checkseal
+          import verification_ledger  # only the vl extra brings this in
+
+          assert "vl" in (metadata("checkseal").get_all("Provides-Extra") or [])
+          print("checkseal", checkseal.__version__, "installs with its vl extra")
+          PY
+
+  publish:
+    name: Publish to PyPI
+    needs: [test, build, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write  # PyPI trusted publishing and PEP 740 attestations
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.dist_id }}
+          path: dist/
+
+      - name: Require exactly the two files the build job recorded
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          printf '%s\n' "$SUMS" > "$RUNNER_TEMP/SHA256SUMS"
+          test "$(grep -cE '^[0-9a-f]{64}  checkseal-[^/ ]+$' "$RUNNER_TEMP/SHA256SUMS")" -eq 2
+          cd dist
+          # find also lists hidden entries, and a folder or a link is not a file.
+          test "$(find . -mindepth 1 | sort)" = "$(sed 's|^[0-9a-f]*  |./|' "$RUNNER_TEMP/SHA256SUMS" | sort)"
+          test -z "$(find . -mindepth 1 ! -type f)"
+          shasum -a 256 --check --strict "$RUNNER_TEMP/SHA256SUMS"
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          attestations: true
