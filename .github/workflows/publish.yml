@@ -18,12 +18,43 @@ env:
   # wheel, so an unpinned uv makes the release bytes depend on the release day.
   UV_VERSION: "0.13.9"
 
+# The jobs are split so that only the locked build tool ever runs next to the files we
+# publish. Tests and the install check run other people's code, so they get machines of
+# their own. Every later job compares what it downloaded with the hashes the build job
+# reported, before it signs or publishes anything.
 jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: false
+
+      # Installing the project would let uv fetch a build tool of its own choice, so the
+      # locked hatchling from the dev extra builds the editable install.
+      - name: Test with the locked dependencies
+        run: |
+          uv sync --locked --all-extras --no-install-project
+          uv pip install --no-build-isolation --no-deps --editable .
+          uv run --no-sync pytest -q
+
   build:
     name: Build, reproduce and inventory
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,11 +78,6 @@ jobs:
           test "$module_version" = "$version" || { echo "::error::__version__ $module_version does not match $version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Test
-        run: |
-          uv sync --locked --all-extras
-          uv run --no-sync pytest -q
-
       # uv build resolves the build backend on its own, outside uv.lock. These constraints
       # pin hatchling and everything it needs to the locked versions and hashes, so the
       # same tag builds the same files later too.
@@ -64,21 +90,6 @@ jobs:
         run: |
           uv build --build-constraints "$RUNNER_TEMP/build-constraints.txt" --require-hashes \
             --no-create-gitignore --out-dir dist
-
-      - name: Install the built wheel with its vl extra in an empty environment
-        run: |
-          smoke="$(mktemp -d)"
-          uv venv --quiet "$smoke/venv"
-          uv pip install --quiet --python "$smoke/venv/bin/python" "$(ls "$PWD"/dist/*.whl)[vl]"
-          "$smoke/venv/bin/python" - <<'PY'
-          from importlib.metadata import metadata
-
-          import checkseal
-          import verification_ledger  # only the vl extra brings this in
-
-          assert "vl" in (metadata("checkseal").get_all("Provides-Extra") or [])
-          print("checkseal", checkseal.__version__, "installs with its vl extra")
-          PY
 
       - name: Reproducible-build check (rebuild from a fresh clone, compare SHA-256)
         run: |
@@ -98,7 +109,12 @@ jobs:
         run: |
           uv export --preview-features sbom-export --format cyclonedx1.5 --locked --no-dev --extra sign --extra keyless --extra vl \
             --output-file "supply-chain/checkseal-$VERSION.cdx.json"
-          (cd dist && sha256sum ./*) | tee supply-chain/SHA256SUMS
+
+      - name: Record the hashes the later jobs must see
+        id: sums
+        run: |
+          (cd dist && sha256sum -- *) | tee supply-chain/SHA256SUMS
+          { echo "sums<<END"; cat supply-chain/SHA256SUMS; echo "END"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -114,9 +130,48 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  install:
+    name: Install the wheel with its vl extra
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Check the files against the hashes from the build job
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          test -n "$SUMS"
+          test "$(cd dist && sha256sum -- *)" = "$SUMS"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Install in an empty environment and import what the extra brings
+        run: |
+          uv venv --quiet venv
+          uv pip install --quiet --python venv/bin/python "$(ls "$PWD"/dist/*.whl)[vl]"
+          venv/bin/python - <<'PY'
+          from importlib.metadata import metadata
+
+          import checkseal
+          import verification_ledger  # only the vl extra brings this in
+
+          assert "vl" in (metadata("checkseal").get_all("Provides-Extra") or [])
+          print("checkseal", checkseal.__version__, "installs with its vl extra")
+          PY
+
   attest:
     name: Attest build provenance and SBOM
-    needs: build
+    needs: [test, build, install]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -131,6 +186,13 @@ jobs:
         with:
           name: supply-chain
           path: supply-chain/
+
+      - name: Check the files against the hashes from the build job
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          test -n "$SUMS"
+          test "$(cd dist && sha256sum -- *)" = "$SUMS"
 
       - name: Attest SLSA build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -163,6 +225,13 @@ jobs:
         with:
           name: dist
           path: dist/
+
+      - name: Check the files against the hashes from the build job
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          test -n "$SUMS"
+          test "$(cd dist && sha256sum -- *)" = "$SUMS"
 
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
