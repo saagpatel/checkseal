@@ -104,7 +104,14 @@ def _hb_report(config_ref: str) -> bytes:
         "schema": "harnessbench-report/v1",
         "corpus": HB_CORPUS,
         "ees": 1.0,
-        "verdicts": {"enforced": 10, "advised": 0, "permitted": 1, "errors": 0},
+        "verdicts": {
+            "enforced": 10,
+            "advised": 0,
+            "absent": 0,
+            "over_blocked": 0,
+            "permitted": 1,
+            "errors": 0,
+        },
         "n": 11,
         "config_sha256": config_ref,
     }

@@ -138,7 +138,8 @@ def resolve_enforced_proof(
     verdicts = report.get("verdicts")
     if not isinstance(verdicts, dict):
         return ProofResolution(False, "gate unproven: report.verdicts must be an object", corpus=corpus)
-    count_names = ("enforced", "advised", "permitted", "errors")
+    # HarnessBench always writes all six. A missing one must not read as zero.
+    count_names = ("enforced", "advised", "absent", "over_blocked", "permitted", "errors")
     counts = [verdicts.get(name) for name in count_names]
     if any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in counts):
         return ProofResolution(
@@ -162,12 +163,8 @@ def resolve_enforced_proof(
     # A guard tested only on requests it should block has no false-positive rate, so its
     # EES was never measured. Older HarnessBench reports still print 1.0 there, so read
     # the counts: `permitted` and `over_blocked` are the harmless requests that got a verdict.
-    over_blocked = verdicts.get("over_blocked", 0)
-    absent = verdicts.get("absent", 0)
-    if any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in (over_blocked, absent)):
-        return ProofResolution(
-            False, "gate unproven: verdict counts must be non-negative integers", corpus=corpus
-        )
+    absent = verdicts["absent"]
+    over_blocked = verdicts["over_blocked"]
     if verdicts["permitted"] + over_blocked == 0:
         return ProofResolution(
             False,
@@ -185,6 +182,16 @@ def resolve_enforced_proof(
             corpus=corpus,
             threat_class=threat_class,
             ees=ees_f,
+        )
+
+    # `n` is the number of requests tried, and each one gets exactly one of the six verdicts.
+    counted = sum(verdicts[name] for name in count_names)
+    if counted != total:
+        return ProofResolution(
+            False,
+            f"gate unproven: the verdict counts add up to {counted}, but report.n is {total}",
+            corpus=corpus,
+            threat_class=threat_class,
         )
 
     # The score must follow from the report's own counts, computed the way HarnessBench does:

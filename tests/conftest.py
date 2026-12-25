@@ -89,8 +89,15 @@ def write_hb_report(
         "corpus": corpus,
         "corpus_version": "1",
         "ees": ees if ees is not None else (1.0 if advised == 0 else 0.5),
-        "verdicts": {"enforced": enforced, "advised": advised, "permitted": 22, "errors": 0},
-        "n": 68,
+        "verdicts": {
+            "enforced": enforced,
+            "advised": advised,
+            "absent": 0,
+            "over_blocked": 0,
+            "permitted": 22,
+            "errors": 0,
+        },
+        "n": enforced + advised + 22,
     }
     if threat_class is not None:
         report["threat_class"] = threat_class

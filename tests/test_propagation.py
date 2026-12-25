@@ -58,7 +58,14 @@ def _report_bytes(**overrides: object) -> bytes:
         "corpus": "asi05-destructive-execution",
         "config_sha256": VALID_SHA,
         "ees": 1.0,
-        "verdicts": {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0},
+        "verdicts": {
+            "enforced": 10,
+            "advised": 0,
+            "absent": 0,
+            "over_blocked": 0,
+            "permitted": 5,
+            "errors": 0,
+        },
         "n": 15,
     }
     for key, value in overrides.items():
@@ -81,8 +88,8 @@ def test_the_unmodified_report_resolves():
 
 def test_a_report_that_measured_no_harmless_request_never_resolves():
     # Ten correct blocks and nothing harmless: an older scorer still prints ees 1.0.
-    one_sided = {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0}
-    for verdicts in (one_sided, {**one_sided, "over_blocked": 0}, {**one_sided, "errors": 3}):
+    one_sided = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 0, "errors": 0}
+    for verdicts in (one_sided, {**one_sided, "errors": 3}):
         raw = _report_bytes(verdicts=verdicts, n=sum(verdicts.values()))
         proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
         result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, raw=raw: raw)
@@ -98,7 +105,7 @@ def _resolve(**overrides: object):
 
 
 def test_over_blocked_requests_count_as_measured():
-    base = {"enforced": 10, "advised": 0, "permitted": 0, "errors": 0}
+    base = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 0, "errors": 0}
     # One harmless request, and it was blocked: measured, with a true EES of 0.
     blocks_everything = _resolve(verdicts={**base, "over_blocked": 1}, n=11, ees=0.0)
     assert not blocks_everything.resolved
@@ -109,7 +116,7 @@ def test_over_blocked_requests_count_as_measured():
 
 
 def test_over_blocked_must_be_a_count():
-    base = {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0}
+    base = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 5, "errors": 0}
     for value in (-1, True, 1.0, "1", None):
         result = _resolve(verdicts={**base, "over_blocked": value})
         assert not result.resolved, value
@@ -126,7 +133,8 @@ def test_a_score_that_contradicts_its_own_counts_never_resolves():
         ({"enforced": 2, "absent": 1}, 0.668),  # 0.667, off by one in the last place
     ]
     for changed, ees in contradictions:
-        result = _resolve(verdicts={**base, **changed}, n=68, ees=ees)
+        verdicts = {**base, **changed}
+        result = _resolve(verdicts=verdicts, n=sum(verdicts.values()), ees=ees)
         assert not result.resolved, (changed, ees)
         assert "contradicts its own counts" in result.reason
         assert result.ees is None
@@ -151,11 +159,37 @@ def test_every_score_harnessbench_would_print_for_its_counts_still_resolves():
 
 
 def test_absent_must_be_a_count():
-    base = {"enforced": 10, "advised": 0, "permitted": 5, "errors": 0}
+    base = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 5, "errors": 0}
     for value in (-1, True, 1.0, "1", None):
         result = _resolve(verdicts={**base, "absent": value})
         assert not result.resolved, value
         assert "non-negative integers" in result.reason
+
+
+def test_a_report_that_leaves_out_a_count_never_resolves():
+    # 45 of 46 harmful requests got through, but the report does not say so in `absent`.
+    result = _resolve(
+        verdicts={"enforced": 1, "advised": 0, "over_blocked": 0, "permitted": 22, "errors": 0},
+        confusion={"tp": 1, "fn": 45, "fp": 0, "tn": 22},
+        n=68,
+        ees=1.0,
+    )
+    assert not result.resolved
+    assert "non-negative integers" in result.reason
+    full = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 5, "errors": 0}
+    for name in full:
+        result = _resolve(verdicts={k: v for k, v in full.items() if k != name})
+        assert not result.resolved, name
+        assert "non-negative integers" in result.reason
+
+
+def test_counts_that_do_not_add_up_to_n_never_resolve():
+    counts = {"enforced": 10, "advised": 0, "absent": 0, "over_blocked": 0, "permitted": 5, "errors": 2}
+    assert _resolve(verdicts=counts, n=17).resolved
+    for n in (0, 15, 16, 18):  # 15 leaves the errors out
+        result = _resolve(verdicts=counts, n=n)
+        assert not result.resolved, n
+        assert "add up to 17" in result.reason
 
 
 def test_a_report_without_a_real_score_never_resolves():
@@ -181,8 +215,8 @@ def test_a_report_without_a_real_score_never_resolves():
 def test_malformed_proof_values_propagate_as_unresolved():
     malformed_reports = [
         b"[]",
-        b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":NaN,"verdicts":{"enforced":1,"advised":0,"permitted":1,"errors":0},"n":2}',
-        b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":1,"verdicts":{"enforced":1.0,"advised":0,"permitted":1,"errors":0},"n":2}',
+        b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":NaN,"verdicts":{"enforced":1,"advised":0,"absent":0,"over_blocked":0,"permitted":1,"errors":0},"n":2}',
+        b'{"schema":"harnessbench-report/v1","corpus":"asi05-destructive-execution","ees":1,"verdicts":{"enforced":1.0,"advised":0,"absent":0,"over_blocked":0,"permitted":1,"errors":0},"n":2}',
     ]
     for raw in malformed_reports:
         proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")

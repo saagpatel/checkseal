@@ -146,7 +146,14 @@ def _hb(config_sha: str | None = CONFIG, **over: Any) -> bytes:
         "schema": "harnessbench-report/v1",
         "corpus": "asi05-destructive-execution",
         "ees": 1.0,
-        "verdicts": {"enforced": 5, "advised": 0, "permitted": 1, "errors": 0},
+        "verdicts": {
+            "enforced": 5,
+            "advised": 0,
+            "absent": 0,
+            "over_blocked": 0,
+            "permitted": 1,
+            "errors": 0,
+        },
         "n": 6,
     }
     if config_sha is not None:
@@ -267,7 +274,8 @@ def test_a_report_that_claims_a_perfect_score_resolves_only_when_its_counts_are_
             "permitted": permitted_n,
             "over_blocked": over_blocked_n,
             "errors": 0,
-        }
+        },
+        n=enforced_n + advised_n + absent_n + permitted_n + over_blocked_n,
     )
     e = entry(enforced=Enforced.ENFORCED, grade=Grade.A)
     res = resolve_enforced_proof(e, EnforcedProof(sha256=sha256_hex(raw), uri="u"), loader=lambda _u: raw)
@@ -320,6 +328,7 @@ def test_proof_resolves_only_with_config_binding_class_match_and_enforcing_repor
             "over_blocked": over_blocked_n,
             "errors": 0,
         },
+        n=enforced_n + advised_n + absent_n + permitted_n + over_blocked_n,
     )
     e = entry(enforced=Enforced.ENFORCED, grade=Grade.A)
     res = resolve_enforced_proof(e, EnforcedProof(sha256=sha256_hex(raw), uri="u"), loader=lambda _u: raw)
