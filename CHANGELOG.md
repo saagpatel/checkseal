@@ -11,15 +11,21 @@ Compared with 0.1.1.
   - Library (`verify_local_seal`, `verify_keyless_seal`, `resolve_enforced_proof`): `loader` is now `None` by default. Pass a function that takes the URI and returns the report's bytes. `checkseal.hbresolve.default_report_loader` still opens any local path, as before, so use it only for seals you trust.
 - The `keyless` extra now needs `sigstore` 4.5.1 or later, below 5. It was 3.x. The newer version drops a vulnerable dependency.
 - `checkseal keygen` no longer overwrites an existing private key. It stops with an error, so choose a new name or move the old key away first. New private keys are readable only by you.
-- Seal files are written in one step and are now readable only by you (mode 600). If a web server or another user must read one, run `chmod 644` on it.
-- Errors such as a missing file or a malformed seal now print one line and exit with 2. Before, they printed a Python traceback and exited with 1. A failed verification still exits with 1.
+- Seal files are written to a temporary file in the same folder, which then takes the name given with `--out`. So:
+  - The file is readable only by you (mode 600). If a web server or another user must read it, run `chmod 644` on it.
+  - `--out /dev/stdout` no longer works. Write to a file, then print that file.
+  - If `--out` is a symbolic link, the link itself is replaced and its target stays as it was. Give the real path instead.
+  - You need permission to write in the folder, even when the file is already there.
+- Errors such as a missing file or a malformed seal now print one line and exit with 2. Before, they printed a Python traceback and exited with 1. A failed verification still exits with 1. For `verify-keyless` that includes a seal that Sigstore refuses.
+- `verify_keyless_seal` and `sign_keyless` raise `checkseal.VCRError` when Sigstore reports an error, and no longer the `sigstore` package's own error. The original is in `__cause__`.
+- `--max-age` needs the log time that Sigstore's first-generation log puts in a seal. `sigstore` 4 can also sign with the second-generation log, which gives no such time, and picks it when Sigstore's production settings offer it. The settings shipped with `sigstore` 4.6.0 name only the first. A seal without a log time fails `--max-age` and still verifies without it.
 - A `--reexec` command is stopped after 30 seconds, and the check then counts as not confirmed. It used to run without a limit.
 
 **Seals and reports that passed before and may fail now**
 
 - Seals are read strictly, in the command line tool, the library and the browser verifier. A seal is refused when its JSON has duplicate members, numbers that are not finite, or nesting deeper than 64; when its base64 is not canonical; or when its predicate lacks a required field, has an unknown one, sets an optional one to `null`, has a digest that is not exactly 64 lowercase hex characters, has a negative duration, or names a VCR version other than 0.2. Only the subject may still have extra fields. Stored check results follow the same field rules when they are sealed, so fix a store written by another tool and seal again.
-- The browser verifier also refuses a signature whose key id does not belong to the given key, as the command line tool already did.
-- HarnessBench reports are read strictly too. The schema must be exactly `harnessbench-report/v1`. The corpus name, the counts `enforced`, `advised`, `permitted` and `errors`, and the total `n` must be there, with counts as whole numbers. The score must be between 0 and 1.
+- The browser verifier also refuses a signature whose key id does not belong to the given key, as the command line tool already did. It now refuses a wrong Statement type or predicate type, which it did not check before. For a wrong `payloadType`, `verifySeal` returns a failed report (`malformed: true`) instead of throwing, so check the report and do not rely on an exception.
+- HarnessBench reports are read strictly too. The schema must be exactly `harnessbench-report/v1`. The corpus name, all six counts (`enforced`, `advised`, `absent`, `over_blocked`, `permitted`, `errors`) and the total `n` must be there, as whole numbers, and the counts must add up to `n`. The score must be between 0 and 1.
 - An enforced claim is refused when its report measured no harmless request. Such a report has no real score, although HarnessBench can print 1.0 for it.
 - An enforced claim is refused when the report's score does not follow from its own counts, for example 1.0 although every harmless request was blocked. The score is recomputed as HarnessBench does it, to three decimals.
 - For all three, make a new report with HarnessBench, over a corpus that also has harmless requests, and seal again. A seal that relied on the old one now verifies as unproven.
