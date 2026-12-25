@@ -159,3 +159,12 @@ def test_a_broken_store_line_is_named(tmp_path, line):
         fh.write(line + "\n")
     with pytest.raises(VCRError, match="line 2"):
         store.read()
+
+
+def test_appending_to_a_store_without_a_final_newline_keeps_it_readable(tmp_path):
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    store.append(CheckResult(make_subject(), make_entry()))
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    assert store.append(CheckResult(make_subject(), make_entry())) == 2
+    assert [row.id for row in store.read()] == [1, 2]

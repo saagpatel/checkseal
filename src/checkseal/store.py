@@ -22,6 +22,7 @@ real fleet. Both satisfy ``SealStore``.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
@@ -127,8 +128,14 @@ class JsonlSealStore(SealStore):
             "durable": durable,
             "created_at": result.entry.runtime.ran_at,
         }
-        with open(self._path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
+        line = json.dumps(row, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+        with open(self._path, "ab+") as fh:
+            # An editor may have dropped the last line end; two records on one line are unreadable.
+            if fh.seek(0, os.SEEK_END) > 0:
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    line = b"\n" + line
+            fh.write(line)
         return rid
 
     def read(self) -> list[T0Record]:
