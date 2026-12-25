@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from .bundle import archive_digest, canonical_manifest
 from .digest import sha256_hex
+from .json_utils import loads_unique_json
 from .model import (
     Authority,
     Check,
@@ -58,8 +59,8 @@ class SkillscanSeed:
 def parse_report(report_bytes: bytes) -> dict[str, Any]:
     """Structurally validate the untrusted report JSON. Raises VCRError."""
     try:
-        d = json.loads(report_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        d = loads_unique_json(report_bytes)
+    except (VCRError, json.JSONDecodeError) as exc:
         raise VCRError(f"skillscan report is not valid UTF-8 JSON: {exc}") from exc
     _require(isinstance(d, dict), "skillscan report: must be an object")
     assert isinstance(d, dict)
@@ -76,15 +77,36 @@ def parse_report(report_bytes: bytes) -> dict[str, Any]:
     checks = d.get("checks")
     _require(isinstance(checks, list) and len(checks) >= 1, "report.checks: non-empty list")
     assert isinstance(checks, list)
+    seen: set[str] = set()
     for c in checks:
         _require(isinstance(c, dict), "report check: must be an object")
-        _str(c.get("id"), "report check.id")
+        cid = _str(c.get("id"), "report check.id")
+        _require(cid not in seen, f"report check {cid!r} is listed more than once")
+        seen.add(cid)
         result = _str(c.get("result"), "report check.result")
         _require(
             result in _RESULTS,
             f"report check.result: {result!r} not in pass/fail/error (skip and n/a are not emittable)",
         )
+        _require_consistent_findings(c, result)
     return cast(dict[str, Any], d)
+
+
+def _require_consistent_findings(check: dict[str, Any], result: str) -> None:
+    """The contract's meaning of a result: pass = no findings, fail = at least one."""
+    ctx = f"report check {check['id']!r}"
+    findings = check.get("findings")
+    _require(
+        isinstance(findings, int) and not isinstance(findings, bool) and findings >= 0,
+        f"{ctx}: findings must be a non-negative integer",
+    )
+    # On an error `detail` holds the reason, so only a pass must have none.
+    if result == "pass":
+        _require(
+            findings == 0 and not check.get("detail"), f"{ctx}: result 'pass' contradicts its own findings"
+        )
+    if result == "fail":
+        _require(findings != 0, f"{ctx}: result 'fail' contradicts its own findings (none)")
 
 
 def derive_subject(report: dict[str, Any], bundle_path: str | Path) -> tuple[Subject, bytes | None]:
@@ -111,6 +133,11 @@ def derive_subject(report: dict[str, Any], bundle_path: str | Path) -> tuple[Sub
         )
         manifest_bytes, live = canonical_manifest(path)
     elif path.is_file():
+        _require(
+            media_type != BUNDLE_MANIFEST_MEDIA_TYPE,
+            f"media_type {BUNDLE_MANIFEST_MEDIA_TYPE!r} is only for a directory; "
+            f"{path} is a file and needs its own media type",
+        )
         live = archive_digest(path)
     else:
         raise VCRError(f"bundle path does not exist: {path}")
@@ -151,8 +178,10 @@ def seed_from_report(
         )
         for c in report["checks"]
     ]
+    # Built directly, so apply what reading applies (check ids, lengths, digests) before use.
+    predicate = Predicate.from_jsonable(Predicate(subject=subject, checks=entries).to_jsonable())
     seed = SkillscanSeed(
-        predicate=Predicate(subject=subject, checks=entries),
+        predicate=predicate,
         report_digest=report_digest,
         manifest_bytes=manifest_bytes,
     )

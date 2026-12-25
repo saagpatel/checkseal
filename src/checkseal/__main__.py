@@ -2,7 +2,7 @@
 
     checkseal keygen   --out KEY.pem
     checkseal seal     --store S.jsonl --subject FILE --name NAME --key KEY.pem --out SEAL
-    checkseal verify   SEAL --subject FILE --pubkey PUB.pem [--reexec-ok] [--proof-root DIR]
+    checkseal verify   SEAL --subject FILE --pubkey PUB.pem [--reexec CMD] [--proof-root DIR]
 
 The verifier is the contract; ``verify`` exits non-zero if the seal does not
 pass. T2 keyless seal/verify live behind the keyless extra and CI (they need an
@@ -12,14 +12,20 @@ OIDC credential); this CLI covers the offline T1 path end to end.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
+import shlex
+import signal
+import subprocess
 import sys
-import tempfile
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from .digest import sha256_file
+from .files import check_outputs, write_after, write_atomic
 from .hbresolve import ReportLoader, default_report_loader
-from .model import CheckEntry, Subject, SubjectKind
+from .model import CheckEntry, Predicate, Subject, SubjectKind
 from .seal import assemble, sign_local
 from .store import JsonlSealStore
 from .verify import verify_local_seal
@@ -27,43 +33,36 @@ from .verify import verify_local_seal
 REEXEC_TIMEOUT_SECONDS = 30
 
 
-def _write_atomic(path: str, content: str | bytes) -> None:
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, temporary = tempfile.mkstemp(prefix=".checkseal-", dir=directory)
-    try:
-        if isinstance(content, bytes):
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(content)
-                fh.flush()
-                os.fsync(fh.fileno())
-        else:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(content)
-                fh.flush()
-                os.fsync(fh.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
-
-
 def _cmd_keygen(args: argparse.Namespace) -> int:
     from .sign.local import LocalKeySigner, write_private_pem, write_public_pem
 
+    check_outputs({"--out": args.out, "--pub": args.pub}, {})
+    if args.pub is not None and os.path.lexists(args.pub):
+        raise FileExistsError(errno.EEXIST, "not overwriting an existing file", args.pub)
     signer = LocalKeySigner.generate()
     write_private_pem(signer, args.out)
-    if args.pub:
-        write_public_pem(signer, args.pub)
+    if args.pub is not None:
+        try:
+            write_public_pem(signer, args.pub)
+        except BaseException:
+            os.unlink(args.out)  # brand new and unused; left behind it would block a second try
+            raise
     print(f"wrote T1 private key {args.out} (keyid {signer.keyid})")
     return 0
+
+
+def _protect_proofs(out: str, predicate: Predicate) -> None:
+    """A report that a stored check points to is an input too, if the address leads to a file from here."""
+    proofs = [e.verdict.enforced_proof for e in predicate.checks if e.verdict.enforced_proof is not None]
+    for report in [proof.uri.removeprefix("file://") for proof in proofs]:
+        if os.path.isfile(report):
+            check_outputs({"--out": out}, {"the proof report": report})
 
 
 def _cmd_seal(args: argparse.Namespace) -> int:
     from .sign.local import load_private_signer
 
+    check_outputs({"--out": args.out}, {"--store": args.store, "--subject": args.subject, "--key": args.key})
     subject = Subject(
         kind=SubjectKind(args.kind).value,
         digest=sha256_file(args.subject),
@@ -72,9 +71,10 @@ def _cmd_seal(args: argparse.Namespace) -> int:
     )
     store = JsonlSealStore(args.store)
     predicate = assemble(store, subject)
+    _protect_proofs(args.out, predicate)
     signer = load_private_signer(args.key)
     seal = sign_local(predicate, signer, public=False)
-    _write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
+    write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
     print(f"sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
     return 0
 
@@ -97,16 +97,66 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0 if report.passes(authentic_only=args.authentic_only) else 1
 
 
+def _end(process: subprocess.Popen[bytes]) -> None:
+    """Kill the process and, where process groups exist, the rest of its group. Then clear up."""
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):  # the whole group has already ended
+            pass
+    process.kill()
+    for pipe in (process.stdout, process.stderr):
+        if pipe is not None:
+            pipe.close()
+    process.wait()
+
+
+@contextmanager
+def _ended_with_us() -> Iterator[Callable[[subprocess.Popen[bytes]], None]]:
+    """Yields a function to register a process. Its group ends with the block, or with checkseal.
+
+    The process has a session of its own, so a signal to checkseal does not reach it. Only
+    signals that would simply end checkseal are caught, and then they still end it.
+    """
+    registered: list[subprocess.Popen[bytes]] = []
+    received: list[int] = []
+
+    def stop(signum: int, _frame: object = None) -> None:
+        received.append(signum)
+        if registered:  # else it arrived while the process was starting; see register
+            _end(registered[0])
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    def register(process: subprocess.Popen[bytes]) -> None:
+        registered.append(process)
+        if received:
+            stop(received[0])
+
+    caught = []
+    if threading.current_thread() is threading.main_thread():  # only there can handlers be set
+        for name in ("SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)  # Windows has no SIGHUP
+            if number is not None and signal.getsignal(number) is signal.SIG_DFL:
+                signal.signal(number, stop)
+                caught.append(number)
+    try:
+        yield register
+    finally:
+        for process in registered:
+            _end(process)
+        for number in caught:
+            signal.signal(number, signal.SIG_DFL)
+        if received and not registered:  # the process never started
+            os.kill(os.getpid(), received[0])
+
+
 def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
     """Real re-executor: run COMMAND for each enforced Grade-A check; exit 0 = confirmed.
 
     The check id and config_ref are passed in the environment so COMMAND can
     re-run the actual gate. There is deliberately no stub that always confirms.
     """
-    import os
-    import shlex
-    import subprocess
-
     argv = shlex.split(command)
 
     def reexecute(entry: CheckEntry) -> bool:
@@ -115,14 +165,20 @@ def _build_reexecutor(command: str) -> Callable[[CheckEntry], bool]:
             "CHECKSEAL_CHECK_ID": entry.check.id,
             "CHECKSEAL_CONFIG_REF": entry.check.config_ref or "",
         }
-        try:
-            result = subprocess.run(argv, env=env, capture_output=True, timeout=REEXEC_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired as exc:
-            tail = (exc.stderr or b"")[-1000:].decode("utf-8", errors="replace")
-            raise TimeoutError(f"timed out after {REEXEC_TIMEOUT_SECONDS}s; stderr tail: {tail}") from exc
-        if result.returncode != 0:
-            tail = result.stderr[-1000:].decode("utf-8", errors="replace")
-            raise RuntimeError(f"exit {result.returncode}; stderr tail: {tail}")
+        # A session of its own (ignored on Windows), so the limit also reaches what COMMAND started.
+        with _ended_with_us() as register:
+            process = subprocess.Popen(
+                argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+            )
+            register(process)
+            try:
+                _, stderr = process.communicate(timeout=REEXEC_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired as exc:
+                tail = (exc.stderr or b"")[-1000:].decode("utf-8", errors="replace")
+                raise TimeoutError(f"timed out after {REEXEC_TIMEOUT_SECONDS}s; stderr tail: {tail}") from exc
+        if process.returncode != 0:
+            tail = stderr[-1000:].decode("utf-8", errors="replace")
+            raise RuntimeError(f"exit {process.returncode}; stderr tail: {tail}")
         return True
 
     return reexecute
@@ -132,8 +188,6 @@ def _build_loader(proof_root: str | None) -> ReportLoader | None:
     if not proof_root:
         return None
 
-    import os
-
     from .hbresolve import ProofError
 
     root = os.path.realpath(proof_root)
@@ -141,7 +195,11 @@ def _build_loader(proof_root: str | None) -> ReportLoader | None:
     def loader(uri: str) -> bytes:
         cand = uri[len("file://") :] if uri.startswith("file://") else uri
         full = os.path.realpath(cand if os.path.isabs(cand) else os.path.join(root, cand))
-        if full != root and not full.startswith(root + os.sep):
+        try:
+            inside = os.path.commonpath([root, full]) == root
+        except ValueError:  # another drive on Windows
+            inside = False
+        if not inside:
             raise ProofError(f"enforced_proof path escapes --proof-root: {uri!r}")
         return default_report_loader(full)
 
@@ -154,8 +212,12 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
     from .skillscan import seed_from_report
     from .store import CheckResult
 
-    if bool(args.key) != bool(args.out):
+    if (args.key is None) != (args.out is None):
         raise ValueError("--key and --out must be supplied together")
+    check_outputs(
+        {"--out": args.out, "--manifest-out": args.manifest_out, "--store": args.store},
+        {"--report": args.report, "--bundle": args.bundle, "--key": args.key},
+    )
 
     with open(args.report, "rb") as fh:
         report_bytes = fh.read()
@@ -169,37 +231,58 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
         validate_agent_tooling_profile(seed.predicate, public=False)
     except VCRError as exc:
         print(f"refused: {exc}", file=sys.stderr)
-        return 1
+        return 2
 
     store = JsonlSealStore(args.store)
-    for entry in seed.predicate.checks:
-        store.append(CheckResult(seed.predicate.subject, entry))
-
-    if seed.manifest_bytes is not None and args.manifest_out:
-        _write_atomic(args.manifest_out, seed.manifest_bytes)
-        print(f"wrote canonical bundle manifest -> {args.manifest_out} (this file IS the subject)")
-
-    n = len(seed.predicate.checks)
-    subject = seed.predicate.subject
-    if args.key and args.out:
+    store.read()  # stop now if the store itself is broken
+    seal = None
+    if args.key is not None:
         from .sign.local import load_private_signer
 
         seal = sign_local(seed.predicate, load_private_signer(args.key), public=False)
-        _write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
-        print(f"sealed {n} scan check(s) for {subject.name} ({subject.digest[:12]}...) -> {args.out}")
+    n = len(seed.predicate.checks)
+    subject = seed.predicate.subject
+    label = f"{n} scan check(s) for {subject.name} ({subject.digest[:12]}...)"
+    done = []
+
+    # Sign and write first and store last: the store only grows, so after a failure
+    # a second try would otherwise add the same checks again.
+    if seed.manifest_bytes is not None and args.manifest_out is not None:
+        write_atomic(args.manifest_out, seed.manifest_bytes)
+        done.append(f"wrote canonical bundle manifest -> {args.manifest_out} (this file IS the subject)")
+    if seal is not None:
+        write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
+        done.append(f"sealed {label} -> {args.out}")
     else:
-        if args.key or args.out:
-            raise ValueError("--key and --out must be supplied together")
-        print(
-            f"stored {n} scan check(s) for {subject.name} ({subject.digest[:12]}...) in {args.store}; "
-            "seal with 'checkseal seal' (T1) or 'checkseal seal-keyless' (public T2)"
-        )
+        done.append(f"stored {label} in {args.store}. To seal them, put in your own file names:")
+        done.append(f"  {_seal_command(args, subject, archive=seed.manifest_bytes is None)}")
+        if seed.manifest_bytes is not None and not args.manifest_out:
+            done.append(
+                "MANIFEST.json is what --manifest-out writes; run this again with it and a new --store"
+            )
+        done.append("For a public T2 seal use seal-keyless with the same options, but without --key.")
+
+    new = store.append_new(CheckResult(subject, entry) for entry in seed.predicate.checks)
+    if new < n:
+        done.append(f"{n - new} of {n} were already in the store and were not stored again")
+    print("\n".join(done))
     return 0
+
+
+def _seal_command(args: argparse.Namespace, subject: Subject, *, archive: bool) -> str:
+    """The complete command for the stored checks; kind and media type must match the store."""
+    subject_file = args.bundle if archive else args.manifest_out or "MANIFEST.json"
+    words = ["checkseal", "seal", "--store", args.store, "--subject", subject_file]
+    words += [f"--name={subject.name}", "--kind", subject.kind]  # "=": a name may start with a dash
+    if subject.media_type is not None:
+        words.append(f"--media-type={subject.media_type}")
+    return shlex.join([*words, "--key", "KEY.pem", "--out", "SEAL.intoto.jsonl"])
 
 
 def _cmd_seal_keyless(args: argparse.Namespace) -> int:
     from .seal import sign_keyless
 
+    check_outputs({"--out": args.out}, {"--store": args.store, "--subject": args.subject})
     subject = Subject(
         kind=SubjectKind(args.kind).value,
         digest=sha256_file(args.subject),
@@ -207,8 +290,14 @@ def _cmd_seal_keyless(args: argparse.Namespace) -> int:
         media_type=args.media_type,
     )
     predicate = assemble(JsonlSealStore(args.store), subject)
-    seal = sign_keyless(predicate, identity_token=args.identity_token)
-    _write_atomic(args.out, seal.bundle_json or "")
+    _protect_proofs(args.out, predicate)
+
+    # Signing adds a permanent public log entry, so the output comes first.
+    def sign() -> bytes:
+        seal = sign_keyless(predicate, identity_token=args.identity_token)
+        return (seal.bundle_json or "").encode("utf-8")
+
+    write_after(args.out, sign)
     print(f"keyless-sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
     return 0
 

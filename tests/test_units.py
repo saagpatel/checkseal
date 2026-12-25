@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+
 import pytest
 
 from checkseal.digest import canonical_bytes, digest_of
@@ -12,11 +15,16 @@ from checkseal.model import (
     Grade,
     Predicate,
     Result,
+    Subject,
     VCRError,
+    checks_pass,
 )
 from checkseal.profile import validate_n1_profile
+from checkseal.seal import assemble, sign_local
 from checkseal.statement import build_statement, parse_statement, statement_bytes
+from checkseal.store import CheckResult, JsonlSealStore
 from checkseal.trust import check_invariant_e1, render_trust_floor, trust_floor
+from checkseal.verify import verify_local_seal
 from conftest import make_entry, make_subject
 
 
@@ -113,3 +121,151 @@ def test_profile_grade_c_needs_operator():
     pred = Predicate(subject=make_subject(), checks=[entry])
     with pytest.raises(VCRError, match="grade C"):
         validate_n1_profile(pred, public=False)
+
+
+def test_a_jsonl_row_whose_trust_differs_from_its_payload_is_refused(tmp_path):
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    subject = make_subject()
+    store.append(CheckResult(subject, make_entry(authority=Authority.OPERATOR)))
+    assert store.read_for_subject(subject.digest)[0].provenance.authority is Authority.OPERATOR
+
+    row = json.loads(path.read_text())
+    row["source_trust"] = "agent"
+    path.write_text(json.dumps(row) + "\n")
+    with pytest.raises(VCRError, match="line 1.*agent.*operator"):
+        store.read_for_subject(subject.digest)
+    assert store.read()[0].source_trust is Authority.AGENT  # still there for audit
+
+
+def test_a_stored_row_with_a_repeated_member_is_refused(tmp_path):
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    subject = make_subject()
+    store.append(CheckResult(subject, make_entry(result=Result.FAIL)))
+    text = path.read_text()
+    twice = text.replace('\\"result\\":\\"fail\\"', '\\"result\\":\\"fail\\",\\"result\\":\\"pass\\"')
+    assert twice != text
+    path.write_text(twice)
+    with pytest.raises(VCRError, match="duplicate"):
+        store.read_for_subject(subject.digest)
+
+
+@pytest.mark.parametrize("line", ["{}", "[]", "1", "null", '{"id":null}', "{", "\\ud800"])
+def test_a_broken_store_line_is_named(tmp_path, line):
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    store.append(CheckResult(make_subject(), make_entry()))
+    with open(path, "a") as fh:
+        fh.write(line + "\n")
+    with pytest.raises(VCRError, match="line 2"):
+        store.read()
+
+
+def test_appending_to_a_store_without_a_final_newline_keeps_it_readable(tmp_path):
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    store.append(CheckResult(make_subject(), make_entry()))
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    assert store.append(CheckResult(make_subject(), make_entry())) == 2
+    assert [row.id for row in store.read()] == [1, 2]
+
+
+def test_checks_are_sealed_only_under_the_kind_and_media_type_they_were_stored_with(tmp_path):
+    store = JsonlSealStore(str(tmp_path / "t0.jsonl"))
+    stored = Subject(kind="skill_bundle", digest=make_subject().digest, name="a", media_type="application/x")
+    store.append(CheckResult(stored, make_entry()))
+    assert assemble(store, replace(stored, name="another display name")).checks
+    for changed in (replace(stored, kind="artifact"), replace(stored, media_type=None)):
+        with pytest.raises(VCRError, match="stored"):
+            assemble(store, changed)
+
+
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        ([], False),
+        (["skip"], False),
+        (["n/a", "skip"], False),
+        (["pass"], True),
+        (["pass", "skip", "n/a"], True),
+        (["pass", "fail"], False),
+        (["pass", "error"], False),
+        (["pass", "over_blocked"], False),
+    ],
+)
+def test_checks_pass_only_when_one_passed_and_none_failed(results, expected):
+    assert checks_pass(Result(r) for r in results) is expected
+
+
+def test_only_skip_and_na_did_not_run():
+    assert {r.value for r in Result if not r.did_run} == {"skip", "n/a"}
+
+
+@pytest.mark.parametrize(
+    ("results", "passes"),
+    [
+        (["skip"], False),
+        (["n/a", "skip"], False),
+        (["pass", "skip"], True),
+        (["pass", "n/a", "fail"], False),
+        (["pass"], True),
+    ],
+)
+def test_a_seal_where_nothing_ran_does_not_pass(tmp_path, local_signer, results, passes):
+    content = b"body"
+    checks = [
+        make_entry(check_id=f"review/c{i}", enforced=Enforced.ADVISORY, result=Result(result))
+        for i, result in enumerate(results)
+    ]
+    seal = sign_local(Predicate(subject=make_subject(content), checks=checks), local_signer)
+    path = tmp_path / "s.jsonl"
+    path.write_text(seal.to_intoto_jsonl())
+    report = verify_local_seal(str(path), local_signer.verifier(), subject_bytes=content)
+    assert report.passes() is passes
+    assert report.passes(authentic_only=True)
+    assert report.render().count("[not run]") == sum(r in ("skip", "n/a") for r in results)
+
+
+def _add_damaged_row(store, path, result, damage):
+    store.append(result)
+    lines = path.read_text().splitlines(keepends=True)
+    row = json.loads(lines[-1])
+    row["payload"] = damage(row["payload"])
+    path.write_text("".join(lines[:-1]) + json.dumps(row) + "\n")
+
+
+def test_a_bad_row_stops_only_the_file_it_is_about(tmp_path):
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    good, other = make_subject(b"good"), make_subject(b"other")
+    store.append(CheckResult(good, make_entry()))
+    _add_damaged_row(store, path, CheckResult(other, make_entry()), lambda p: p.replace('"pass"', '"passed"'))
+    assert len(assemble(store, good).checks) == 1
+    with pytest.raises(VCRError, match="line 2"):
+        assemble(store, other)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [lambda p: p[:-5], lambda _p: "[]", lambda p: p.replace('"sha256"', '"sha"'), lambda _p: "\ufeff{}"],
+)
+def test_a_row_whose_subject_cannot_be_read_stops_every_seal(tmp_path, damage):
+    path = tmp_path / "t0.jsonl"
+    store = JsonlSealStore(str(path))
+    good = make_subject(b"good")
+    store.append(CheckResult(good, make_entry()))
+    _add_damaged_row(store, path, CheckResult(make_subject(b"other"), make_entry()), damage)
+    with pytest.raises(VCRError, match="line 2"):
+        assemble(store, good)
+
+
+def test_a_store_with_two_media_types_for_one_file_says_what_to_do(tmp_path):
+    store = JsonlSealStore(str(tmp_path / "t0.jsonl"))
+    plain = make_subject()
+    typed = replace(plain, media_type="text/markdown")
+    store.append(CheckResult(plain, make_entry()))
+    store.append(CheckResult(typed, make_entry(check_id="guard/two")))
+    for subject in (plain, typed):
+        with pytest.raises(VCRError, match="more than one.*text/markdown.*new store"):
+            assemble(store, subject)

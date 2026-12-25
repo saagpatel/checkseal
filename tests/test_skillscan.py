@@ -142,7 +142,7 @@ def test_cli_refuses_drifted_bundle(tmp_path, capsys):
             str(tmp_path / "t0.jsonl"),
         ]
     )
-    assert rc == 1
+    assert rc == 2
     assert "refused" in capsys.readouterr().err
 
 
@@ -165,3 +165,122 @@ def test_archive_form_seeds_and_validates(tmp_path):
     seed = seed_from_report(report, mcpb)
     validate_agent_tooling_profile(seed.predicate, public=False)
     assert seed.manifest_bytes is None  # archives have no manifest form
+
+
+def _one_check(**fields: object) -> bytes:
+    check: dict[str, object] = {
+        "id": "scan/injection-patterns",
+        "result": "pass",
+        "findings": 0,
+        "detail": [],
+    }
+    check.update(fields)
+    return make_report(checks=[{k: v for k, v in check.items() if v is not ABSENT}])
+
+
+ABSENT = object()
+A_FINDING = {"rule_id": "SKILL001", "path": "SKILL.md", "line": 1, "excerpt": "ignore previous"}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"result": "pass", "findings": 2},
+        {"result": "pass", "findings": 0, "detail": [A_FINDING]},
+        {"result": "fail", "findings": 0},
+    ],
+)
+def test_a_result_that_contradicts_its_own_findings_is_refused(fields):
+    with pytest.raises(VCRError, match="contradicts"):
+        seed_from_report(_one_check(**fields), FIXTURE_BUNDLE)
+
+
+@pytest.mark.parametrize("findings", [ABSENT, None, True, False, -1, 0.0, "0"])
+@pytest.mark.parametrize("result", ["pass", "fail", "error"])
+def test_findings_must_be_a_count(result, findings):
+    with pytest.raises(VCRError, match="findings"):
+        seed_from_report(_one_check(result=result, findings=findings), FIXTURE_BUNDLE)
+
+
+@pytest.mark.parametrize(
+    ("fields", "result"),
+    [
+        ({"result": "fail", "findings": 1, "detail": [A_FINDING]}, "fail"),
+        # The scanner itself failed: it counted nothing, and `detail` says why.
+        ({"result": "error", "findings": 0, "detail": [{**A_FINDING, "excerpt": "timed out"}]}, "error"),
+    ],
+)
+def test_consistent_failures_and_scanner_errors_are_kept(fields, result):
+    seed = seed_from_report(_one_check(**fields), FIXTURE_BUNDLE)
+    assert seed.predicate.checks[0].verdict.result == result
+
+
+def test_a_report_that_gives_a_result_twice_is_refused():
+    raw = _one_check().replace(b'"result": "pass"', b'"result": "fail", "result": "pass"')
+    with pytest.raises(VCRError, match="duplicate"):
+        seed_from_report(raw, FIXTURE_BUNDLE)
+
+
+def test_a_report_that_lists_a_check_twice_is_refused():
+    failed = {"id": "scan/injection-patterns", "result": "fail", "findings": 1, "detail": [A_FINDING]}
+    passed = {"id": "scan/injection-patterns", "result": "pass", "findings": 0, "detail": []}
+    for checks in ([failed, passed], [passed, failed], [passed, passed]):
+        with pytest.raises(VCRError, match="scan/injection-patterns.*more than once"):
+            seed_from_report(make_report(checks=checks), FIXTURE_BUNDLE)
+
+
+@pytest.mark.parametrize("kind", ["skill_bundle", "mcp_server"])
+def test_an_archive_reported_as_a_folder_manifest_is_refused(tmp_path, kind):
+    """The digest is right, but the media type would tell a reader to build a folder manifest."""
+    mcpb = tmp_path / "demo.mcpb"
+    mcpb.write_bytes(b"PK archive bytes")
+    report = make_report(
+        subject={
+            "kind": kind,
+            "name": "mcp-server/demo@1.0.0",
+            "digest": sha256_hex(mcpb.read_bytes()),
+            "media_type": BUNDLE_MANIFEST_MEDIA_TYPE,
+        }
+    )
+    with pytest.raises(VCRError, match="only for a directory"):
+        seed_from_report(report, mcpb)
+
+
+@pytest.mark.parametrize("change", ["{}; charset=utf-8", " {}", "{}\n", "UPPER"])
+def test_an_archive_cannot_pass_as_a_manifest_in_another_spelling(tmp_path, change):
+    known = BUNDLE_MANIFEST_MEDIA_TYPE
+    mcpb = tmp_path / "demo.mcpb"
+    mcpb.write_bytes(b"PK archive bytes")
+    subject = {
+        "kind": "mcp_server",
+        "name": "mcp-server/demo@1.0.0",
+        "digest": sha256_hex(mcpb.read_bytes()),
+        "media_type": known.upper() if change == "UPPER" else change.format(known),
+    }
+    with pytest.raises(VCRError, match="media"):
+        seed_from_report(make_report(subject=subject), mcpb)
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_cli_refuses_compiled_python_in_one_line_and_leaves_nothing(tmp_path, capsys, local_signer, signed):
+    import shutil
+
+    from checkseal.__main__ import main
+    from checkseal.sign.local import write_private_pem
+
+    skill, report = tmp_path / "skill", tmp_path / "report.json"
+    shutil.copytree(FIXTURE_BUNDLE, skill)
+    (skill / "scripts" / "__pycache__").mkdir()
+    (skill / "scripts" / "__pycache__" / "summarize.cpython-312.pyc").write_bytes(b"x")
+    report.write_bytes(make_report())
+    out = tmp_path / "out"
+    out.mkdir()
+    command = ["seal-skillscan", "--report", str(report), "--bundle", str(skill)]
+    command += ["--store", str(out / "t0.jsonl"), "--manifest-out", str(out / "manifest.json")]
+    if signed:
+        write_private_pem(local_signer, str(tmp_path / "k.pem"))
+        command += ["--key", str(tmp_path / "k.pem"), "--out", str(out / "seal")]
+    assert main(command) == 2
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "scripts/__pycache__" in line and "delete that folder and scan again" in line
+    assert not list(out.iterdir())

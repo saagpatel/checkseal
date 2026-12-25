@@ -12,6 +12,7 @@ spelled out rather than inferred.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal, cast
@@ -52,7 +53,21 @@ class Result(StrEnum):
 
     @property
     def is_ok(self) -> bool:
+        """Not a failure. A check that never ran is ok in this sense; see ``checks_pass``."""
         return self not in (Result.FAIL, Result.ERROR, Result.OVER_BLOCKED)
+
+    @property
+    def did_run(self) -> bool:
+        return self not in (Result.SKIP, Result.NA)
+
+
+def checks_pass(results: Iterable[Result]) -> bool:
+    """True when at least one check passed and none failed.
+
+    A seal that holds nothing but ``skip`` and ``n/a`` shows no result, so it is no pass.
+    """
+    seen = set(results)
+    return Result.PASS in seen and all(result.is_ok for result in seen)
 
 
 ResultState = Literal["pass", "fail", "over_blocked", "error", "skip", "n/a"]

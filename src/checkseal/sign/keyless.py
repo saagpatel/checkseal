@@ -15,9 +15,9 @@ reviewed, exercised only where its preconditions hold.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
+from ..digest import canonical_bytes
 from ..model import VCRError
 from .base import Identity, SigningTier
 
@@ -65,8 +65,8 @@ def sign_statement_keyless(statement: dict[str, Any], *, identity_token: str | N
         # explicit trust config; production() carries the current TUF root.
         ctx = SigningContext.from_trust_config(ClientTrustConfig.production())
 
-        # sigstore's Statement wraps the same fields; hand it our canonical dict.
-        stmt = Statement(json.dumps(statement, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        # sigstore signs the bytes it is given, so give it the ones a T1 seal would cover.
+        stmt = Statement(canonical_bytes(statement))
         with ctx.signer(token) as signer:
             bundle = signer.sign_dsse(stmt)
     except SigstoreError as exc:

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import itertools
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
-from hypothesis import assume, given
+from hypothesis import given
 from hypothesis import strategies as st
 
 from _invariant_support import SIGNER, SealCase, seal_cases, sha_hex
@@ -314,8 +315,6 @@ def test_proof_resolves_only_with_config_binding_class_match_and_enforcing_repor
     real = _real_ees(enforced_n, absent_n, over_blocked_n, permitted_n)
     if ees is None:
         ees = 1.0 if real is None else real
-    # Closer than one step in the last printed place, only rounding decides. Not tested here.
-    assume(real is None or ees == real or not abs(ees - real) < 0.001)
     raw = _hb(
         config_sha=declared,
         corpus=corpus,
@@ -377,7 +376,8 @@ def test_freshness_bound_fails_closed(max_age: int | None, integrated: Any, now:
         t = int(integrated) if shape == "normal" and integrated is not None else 0
     except (TypeError, ValueError):
         t = 0
-    assert ok is (t > 0 and now - t <= max_age)
+    # A log time may be at most five minutes ahead of this clock.
+    assert ok is (t > 0 and -300 <= now - t <= max_age)
 
 
 # INV-P7: keyless (T2) path gates external work on subject + freshness ---------
@@ -434,3 +434,73 @@ def test_keyless_path_runs_external_work_only_after_subject_and_freshness(
     assert report.authentic is gate_open
     if not gate_open:
         assert calls == []
+
+
+# A reviewer id is human attestation: grade C and nothing else ------------------
+
+
+@pytest.mark.parametrize("plain_strings", [False, True])
+@pytest.mark.parametrize(
+    ("grade", "authority", "enforced"), list(itertools.product(Grade, Authority, Enforced))
+)
+def test_a_reviewer_id_never_counts_as_more_than_grade_c(
+    grade: Grade, authority: Authority, enforced: Enforced, plain_strings: bool
+) -> None:
+    proof = EnforcedProof(sha256=sha256_hex(_GOOD), uri="mem://hb")
+    e = entry(enforced=enforced, grade=grade, authority=authority, proof=proof)
+    e = replace(e, evidence=replace(e.evidence, kind=EvidenceKind.REVIEWER_ID))
+    predicate = Predicate(subject=Subject(kind="artifact", digest=sha256_hex(b"s"), name="n"), checks=[e])
+    fine = grade is Grade.C and authority is Authority.OPERATOR and enforced is not Enforced.ENFORCED
+    [finding] = _verify_entries(
+        predicate,
+        reexecutor=lambda _e: True,
+        loader=lambda _u: _GOOD,
+        attested_authority=True,
+        allow_external=True,
+    )
+    if grade is not Grade.C:
+        assert not finding.trusted
+        assert "reviewer-id" in finding.enforced_proof
+    elif not fine:
+        assert not finding.trusted
+    if plain_strings:
+        text: Any = str
+        evidence = replace(e.evidence, kind=text("reviewer-id"), grade=text(grade.value))
+        verdict = replace(e.verdict, enforced=text(enforced.value))
+        provenance = replace(e.provenance, authority=text(authority.value))
+        e = replace(e, evidence=evidence, verdict=verdict, provenance=provenance)
+        predicate = replace(predicate, checks=[e])
+    if fine:
+        validate_n1_profile(predicate, public=False)
+    else:
+        with pytest.raises(VCRError):
+            validate_n1_profile(predicate, public=False)
+
+
+def test_the_profile_reads_plain_strings_like_the_enums() -> None:
+    """Every rule gives the same answer for "enforced" and Enforced.ENFORCED."""
+    text: Any = str
+    rows = itertools.product(Enforced, Grade, Authority, [True, False], [True, False], [True, False])
+    for enforced, grade, authority, with_proof, has_config, public in rows:
+        e = entry(
+            enforced=enforced,
+            grade=grade,
+            authority=authority,
+            proof=_PROOF if with_proof else None,
+            config_ref=CONFIG if has_config else None,
+        )
+        plain = replace(
+            e,
+            evidence=replace(e.evidence, grade=text(grade.value)),
+            verdict=replace(e.verdict, enforced=text(enforced.value)),
+            provenance=replace(e.provenance, authority=text(authority.value)),
+        )
+        answers = []
+        for one in (e, plain):
+            subject = Subject(kind="artifact", digest=sha256_hex(b"s"), name="n")
+            try:
+                validate_n1_profile(Predicate(subject=subject, checks=[one]), public=public)
+                answers.append("fine")
+            except VCRError as exc:
+                answers.append(str(exc))
+        assert answers[0] == answers[1]

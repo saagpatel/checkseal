@@ -19,7 +19,43 @@ pip install 'checkseal[keyless]'   # Sigstore keyless signing
 
 ## Quickstart (local T1)
 
+Local signing needs the `sign` extra. A seal is made from stored check results. This
+example checks that the file `artifact` is valid UTF-8 and stores the result in
+`checks.jsonl`. Save it as `make_checks.py`:
+
+```python
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+
+from checkseal import CheckEntry, CheckResult, JsonlSealStore, Subject
+
+data = Path("artifact").read_bytes()
+try:
+    data.decode("utf-8")
+    result, log = "pass", b"valid UTF-8"
+except UnicodeDecodeError as exc:
+    result, log = "fail", str(exc).encode()
+Path("utf8.log").write_bytes(log)  # the evidence: keep it, the seal holds only its digest
+
+entry = CheckEntry.from_jsonable({
+    "check": {"id": "review/utf8", "kind": "review", "version": "1"},
+    "verdict": {"result": result, "enforced": "observed"},
+    "evidence": {"kind": "log-digest", "grade": "B", "digest": {"sha256": sha256(log).hexdigest()}},
+    "runtime": {"ran_at": datetime.now(UTC).isoformat(), "runner": "human"},
+    "provenance": {
+        "authority": "agent",
+        "instruction_boundary": {"kind": "stored_data_not_instructions"},
+    },
+})
+subject = Subject(kind="artifact", digest=sha256(data).hexdigest(), name="artifact/name")
+JsonlSealStore("checks.jsonl").append(CheckResult(subject, entry))
+```
+
+Then store the result, seal it and verify the seal. Each run of `make_checks.py` adds a result:
+
 ```bash
+python make_checks.py
 checkseal keygen --out key.pem --pub pub.pem
 checkseal seal --store checks.jsonl --subject ./artifact --name artifact/name \
   --key key.pem --out artifact.intoto.jsonl
@@ -28,7 +64,15 @@ checkseal verify artifact.intoto.jsonl --subject ./artifact --pubkey pub.pem
 
 Public seals must use T2 Sigstore keyless signing from an environment with an
 OIDC credential. The manual workflow is
-[`.github/workflows/seal.yml`](.github/workflows/seal.yml).
+[`.github/workflows/seal.yml`](https://github.com/saagpatel/checkseal/blob/main/.github/workflows/seal.yml). It hands over every
+authentic seal, also one that records a failed check, so read the results before
+you publish it. Before it signs publicly, it makes the same seal with a throwaway
+key and stops if that one does not verify. For enforced checks, `proof_root` is the
+folder that the proof paths in the store are relative to. Use `.` when they start at
+the repository root, as in the bundled example. For a skill or an MCP server, give it the `media_type`
+that `checkseal seal-skillscan` recorded in the store. If the check after signing fails
+or cannot run, the job fails and the seal comes as `checkseal-t2-seal-unverified`. Do not
+publish that one before `checkseal verify-keyless` accepts it.
 
 ## Verification
 
@@ -36,16 +80,17 @@ The CLI checks the live subject digest, signature, requested freshness, Grade A
 re-execution, and HarnessBench proof resolution when an explicit proof root or
 resolver is supplied. Proof and re-execution work runs only after authentication
 and subject binding succeed. The browser verifier at
-[`examples/receipts.html`](examples/receipts.html) checks a smaller subset: the
+[`examples/receipts.html`](https://github.com/saagpatel/checkseal/blob/main/examples/receipts.html) checks a smaller subset: the
 subject digest, Statement/predicate coupling, Ed25519 signature, and trust floor.
-It does not verify Rekor inclusion, re-execution, or HarnessBench proofs.
+It says when not every check in a genuine seal passed, or none did. It does not verify Rekor
+inclusion, re-execution, HarnessBench proofs, or the profile rules.
 
 ## Profiles
 
 The N1 profile applies to every seal. The agent-tooling profile constrains
 receipts for skills and MCP servers; see
-[`docs/profile-agent-tooling.md`](docs/profile-agent-tooling.md). The
-[Article 12 mapping](docs/article-12-mapping.md) is a schema note, not legal
+[`docs/profile-agent-tooling.md`](https://github.com/saagpatel/checkseal/blob/main/docs/profile-agent-tooling.md). The
+[Article 12 mapping](https://github.com/saagpatel/checkseal/blob/main/docs/article-12-mapping.md) is a schema note, not legal
 advice.
 
 ## Development verification

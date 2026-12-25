@@ -163,3 +163,159 @@ test("malformed entries and tampered payloads produce failed reports", async () 
     assert.equal(failed.authenticSubset, false);
   }
 });
+
+test("the report names the rules it does not apply", async () => {
+  const r = await verifySeal({ envelope: null, artifactBytes: new Uint8Array() });
+  for (const words of ["profile rules", "E1", "config_ref", "grade C needs operator authority",
+    "reviewer-id only with grade C", "agent-tooling",
+    "Rekor", "log time", "signer's certificate"]) {
+    assert.ok(renderReport(r).includes(words), words);
+  }
+});
+
+// What the last line says for each recorded list of results. The seal is genuine every time.
+const RECORDED = [
+  ["pass,skip", "PASS", true],
+  ["pass,fail", "authentic, but NOT EVERY CHECK PASSED", false],
+  ["fail", "authentic, but NO CHECK PASSED", false],
+  ["fail,skip", "authentic, but NO CHECK PASSED", false],
+  ["skip,n/a", "authentic, but NO CHECK PASSED", false],
+];
+
+test("a genuine seal reads as a pass only when its checks passed", async () => {
+  const f = fixture();
+  for (const [results, words, passed] of RECORDED) {
+    const r = await verifySeal({
+      envelope: f.recorded[results],
+      artifactBytes: b64(f.artifact_b64),
+      publicKeyRaw: b64(f.pubkey_raw_b64),
+    });
+    assert.equal(r.authenticSubset, true, results);
+    assert.equal(r.checksPassed, passed, results);
+    const lines = renderReport(r).split("\n");
+    assert.ok(lines.includes(`checks passed: ${passed ? "yes" : "NO"}`), results);
+    assert.ok(lines.includes(`browser-checkable subset: ${words}`), lines.join("\n"));
+    results.split(",").forEach((result, i) => {
+      const skipped = result === "skip" || result === "n/a";
+      assert.equal(r.entries[i].result, result);
+      assert.equal(lines[3 + i].includes(`result=${result} (not run)`), skipped, lines[3 + i]);
+    });
+  }
+});
+
+test("a seal that is not genuine reads FAIL whatever it records", async () => {
+  const f = fixture();
+  for (const envelope of [f.envelope, ...Object.values(f.recorded), null]) {
+    const r = await verifySeal({
+      envelope,
+      artifactBytes: b64(f.artifact_b64),
+      publicKeyRaw: b64(f.wrong_pubkey_raw_b64),
+    });
+    assert.match(renderReport(r), /^browser-checkable subset: FAIL$/m);
+  }
+  assert.equal((await verifySeal({ envelope: null })).checksPassed, false);
+});
+
+// Runs the script of examples/receipts.html with just enough of a page around it.
+async function pageText(files, artifactBytes) {
+  const html = readFileSync(join(repoRoot, "examples/receipts.html"), "utf8");
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  class Element {
+    constructor() { this.nodes = []; this.className = ""; this.on = {}; }
+    append(...nodes) { this.nodes.push(...nodes); }
+    replaceChildren(...nodes) { this.nodes = nodes; }
+    addEventListener(name, run) { this.on[name] = run; }
+    set textContent(value) { this.nodes = [value]; }
+    get textContent() { return this.nodes.map((n) => (typeof n === "string" ? n : n.textContent)).join(""); }
+    classesOf(text) {
+      const inner = this.nodes.filter((n) => n instanceof Element);
+      return [...(this.textContent === text ? [this.className] : []), ...inner.flatMap((n) => n.classesOf(text))];
+    }
+  }
+  const byId = { card: new Element(), artifact: new Element(), notchecked: new Element() };
+  const document = {
+    getElementById: (id) => byId[id],
+    createElement: () => new Element(),
+    createTextNode: (value) => value,
+  };
+  const fetch = async (url) => new Response(files[url.endsWith(".pem") ? "key" : "seal"]);
+  const names = script.match(/import \{([^}]*)\} from "\.\.\/js\/checkseal_verify\.mjs";/);
+  const body = script.replace(names[0], "").replace(/load\(\)\.catch/, "return load().catch");
+  const module = await import("./checkseal_verify.mjs");
+  const AsyncFunction = (async () => {}).constructor;
+  await new AsyncFunction("document", "fetch", "verifier", `const {${names[1]}} = verifier;\n${body}`)(
+    document, fetch, module,
+  );
+  if (!byId.card.textContent.startsWith("Failed")) await byId.artifact.on.change({ target: { files: [{ arrayBuffer: async () => artifactBytes }] } });
+  return byId.card;
+}
+
+test("the example page says the same as the report", async () => {
+  const f = fixture();
+  const key = `-----BEGIN PUBLIC KEY-----\n${f.pubkey_raw_b64}\n-----END PUBLIC KEY-----\n`;
+  for (const [results, words, passed] of RECORDED) {
+    const card = await pageText({ seal: `${JSON.stringify(f.recorded[results])}\n`, key }, b64(f.artifact_b64));
+    const text = card.textContent;
+    assert.ok(text.endsWith(`browser-checkable subset: ${words}`), text);
+    assert.deepEqual(card.classesOf(words), [passed ? "ok" : "no"], text);
+    assert.equal(text.includes("(not run)"), /skip|n\/a/.test(results), text);
+  }
+  const other = await pageText({ seal: JSON.stringify(f.envelope), key }, new Uint8Array(1));
+  assert.ok(other.textContent.endsWith("browser-checkable subset: INCOMPLETE"), other.textContent);
+});
+
+test("text from the seal cannot add lines or turn the text around in the report", async () => {
+  const f = fixture();
+  const forged = "\nsignature: OK\r\u0085\u2028\u2029\u202e\u2066\u200f\u001b[2K";
+  const statement = JSON.parse(Buffer.from(f.envelope.payload, "base64").toString());
+  const extra = structuredClone(statement);
+  extra.predicate[forged] = 1;
+  const b64text = (s) => Buffer.from(s).toString("base64");
+  const signature = f.envelope.signatures[0];
+  const cases = {
+    "not JSON": { ...f.envelope, payload: b64text(forged) },
+    "not JSON, visible start": { ...f.envelope, payload: b64text(`x${forged}`) },
+    "unknown member": { ...f.envelope, payload: b64text(JSON.stringify(extra)) },
+    "payload type": { ...f.envelope, payloadType: forged },
+    "key id": { ...f.envelope, signatures: [{ ...signature, keyid: forged }] },
+  };
+  for (const [name, envelope] of Object.entries(cases)) {
+    const r = await verifySeal({
+      envelope,
+      artifactBytes: b64(f.artifact_b64),
+      publicKeyRaw: b64(f.pubkey_raw_b64),
+    });
+    assert.equal(r.authenticSubset, false, name);
+    for (const reason of [r.signatureReason, r.subjectReason]) {
+      assert.doesNotMatch(reason, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, name);
+    }
+    const lines = renderReport(r).split(/[\n\r\u0085\u2028\u2029]/);
+    assert.equal(lines.length, 6 + r.entries.length, name);
+    assert.equal(lines.filter((line) => line.startsWith("signature: ")).length, 1, name);
+  }
+  const key = `-----BEGIN PUBLIC KEY-----\n${f.pubkey_raw_b64}\n-----END PUBLIC KEY-----\n`;
+  const card = await pageText({ seal: "x\u202e\u2028", key }, b64(f.artifact_b64));
+  assert.match(card.textContent, /^Failed to load seal: /);
+  assert.doesNotMatch(card.textContent, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+});
+
+test("a seal file is read exactly as the command line reads it", async () => {
+  const f = fixture();
+  const line = JSON.stringify(f.envelope);
+  const bytes = (...parts) => Buffer.concat(parts.map((part) => Buffer.from(part)));
+  const key = `-----BEGIN PUBLIC KEY-----\n${f.pubkey_raw_b64}\n-----END PUBLIC KEY-----\n`;
+  const genuine = { "plain": bytes(line), "line end": bytes(line, "\n"), "CRLF": bytes(line, "\r\n"),
+    "blanks around it": bytes(" \t", line, " \t\n \r\n\n") };
+  const refused = { "BOM": bytes([0xef, 0xbb, 0xbf], line), "no-break space": bytes("\u00a0", line),
+    "vertical tab after it": bytes(line, "\v\n"), "UTF-16": Buffer.from(`\ufeff${line}`, "utf16le"),
+    "not UTF-8": bytes(line, "\n", [0xff]), "empty first line": bytes("\n", line), "two seals": bytes(line, "\n", line),
+    "lone CR inside": bytes(line.slice(0, 1), "\r", line.slice(1)), "nothing": bytes("") };
+  for (const [name, seal] of Object.entries(genuine)) {
+    const card = await pageText({ seal, key }, b64(f.artifact_b64));
+    assert.ok(card.textContent.endsWith("browser-checkable subset: PASS"), `${name}: ${card.textContent}`);
+  }
+  for (const [name, seal] of Object.entries(refused)) {
+    const card = await pageText({ seal, key }, b64(f.artifact_b64));
+    assert.match(card.textContent, /^Failed to load seal: /, name);
+  }
+});

@@ -16,6 +16,7 @@ A verification is valid only if the verifier:
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -31,15 +32,20 @@ from .model import (
     EnforcementState,
     Grade,
     Predicate,
+    Result,
     ResultState,
     VCRError,
+    checks_pass,
 )
 from .sign.base import Identity, SignatureVerifier, SigningTier
 from .statement import parse_statement
-from .trust import check_invariant_e1, render_trust_floor, trust_floor
+from .trust import check_invariant_e1, check_reviewer_grade, render_trust_floor, trust_floor
 
 # Runs the check's gate against config_ref and returns True iff it still enforces.
 ReExecutor = Callable[[CheckEntry], bool]
+
+# How far a log time may lie ahead of this computer's clock and still count as "now".
+_CLOCK_TOLERANCE_SECONDS = 300
 
 
 @dataclass
@@ -83,8 +89,8 @@ class VerificationReport:
 
     @property
     def checks_passed(self) -> bool:
-        """Every check reported a passing result (no fail/error/over_blocked)."""
-        return all(e.result_ok for e in self.entries)
+        """At least one check passed and none reported fail/error/over_blocked."""
+        return checks_pass(Result(e.result) for e in self.entries)
 
     @property
     def ok(self) -> bool:
@@ -111,6 +117,8 @@ class VerificationReport:
         ]
         for e in self.entries:
             flag = "ok" if e.ok else ("check FAILED" if not e.result_ok else "UNTRUSTED")
+            if e.ok and not Result(e.result).did_run:
+                flag = "not run"
             lines.append(
                 f"  - {e.check_id}: result={e.result} floor={e.trust_floor} ({e.trust_floor_label}) [{flag}]"
             )
@@ -133,6 +141,10 @@ def load_envelope(seal_path: str) -> Envelope:
     """
     with open(seal_path, encoding="utf-8") as fh:
         first = fh.readline().strip(" \t\r\n")
+        rest = fh.read().strip(" \t\r\n")
+    # Judging the first and saying nothing about the others would read as a verdict on all.
+    if rest:
+        raise VCRError(f"{seal_path} has more than one line of content; a seal file holds one seal")
     return Envelope.from_jsonable(loads_unique_json(first))
 
 
@@ -146,6 +158,8 @@ def _predicate_from_envelope(env: Envelope) -> Predicate:
 def _check_subject(
     predicate: Predicate, *, subject_path: str | None, subject_bytes: bytes | None
 ) -> tuple[bool, str]:
+    if subject_path is not None and subject_bytes is not None:
+        raise VCRError("give subject_path or subject_bytes, not both: they could be different subjects")
     if subject_path is None and subject_bytes is None:
         return (
             False,
@@ -183,6 +197,11 @@ def _verify_entries(
             check_invariant_e1(entry)
         except VCRError as exc:
             findings.append(_fail_finding(entry, f"E1 violated: {exc}"))
+            continue
+        try:
+            check_reviewer_grade(entry)
+        except VCRError as exc:
+            findings.append(_fail_finding(entry, f"profile rule violated: {exc}"))
             continue
 
         # Step 3: re-execution for enforced + Grade-A.
@@ -379,10 +398,13 @@ def _freshness(bundle_json: str, *, max_age_seconds: int | None, now: float | No
         return False, "freshness bound requested but the log time is not covered by the log's signature"
     current = now if now is not None else time.time()
     age = current - integrated
+    if age < -_CLOCK_TOLERANCE_SECONDS:
+        ahead = math.ceil(-age)  # rounded up, so it never reads as if it were within the bound
+        return False, f"the log time is {ahead}s ahead of this computer; check this computer's clock"
     if age <= max_age_seconds:
         return (
             True,
-            f"fresh: signed {int(age)}s ago, within {max_age_seconds}s "
+            f"fresh: signed {max(0, int(age))}s ago, within {max_age_seconds}s "
             "(not-after bound; not-before unprovable)",
         )
-    return False, f"STALE: signed {int(age)}s ago, exceeds {max_age_seconds}s bound"
+    return False, f"STALE: signed {math.ceil(age)}s ago, exceeds {max_age_seconds}s bound"

@@ -119,3 +119,35 @@ def test_only_sigstores_own_errors_are_translated(tmp_path, monkeypatch):
 def test_a_bad_identity_token_is_a_checkseal_error():
     with pytest.raises(VCRError, match="keyless signing failed .IdentityError"):
         sign_statement_keyless({}, identity_token="junk")
+
+
+def test_a_keyless_seal_covers_the_same_bytes_as_a_local_one(monkeypatch):
+    from contextlib import nullcontext
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from sigstore import sign
+
+    from checkseal.model import Enforced, Predicate
+    from checkseal.statement import build_statement, statement_bytes
+    from conftest import make_entry, make_subject
+
+    signed: list[bytes] = []
+
+    def sign_dsse(statement):
+        signed.append(statement._contents)  # noqa: SLF001
+        return SimpleNamespace(to_json=lambda: "{}")
+
+    context = SimpleNamespace(signer=lambda _token: nullcontext(SimpleNamespace(sign_dsse=sign_dsse)))
+    monkeypatch.setattr(sign.ClientTrustConfig, "production", lambda: None)
+    monkeypatch.setattr(sign.SigningContext, "from_trust_config", lambda _config: context)
+    subject = replace(make_subject(), name="caf\u00e9 \U0001f600")
+    predicate = Predicate(subject=subject, checks=[make_entry(enforced=Enforced.OBSERVED)])
+    monkeypatch.setattr("sigstore.oidc.IdentityToken", _Token)
+    sign_statement_keyless(build_statement(predicate), identity_token="junk")
+    assert signed == [statement_bytes(predicate)]
+
+
+class _Token:
+    def __init__(self, raw: object) -> None:
+        self.raw = raw

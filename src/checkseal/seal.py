@@ -13,19 +13,42 @@ from dataclasses import dataclass
 from typing import Any
 
 from .dsse import PAYLOAD_TYPE, Envelope
+from .json_utils import loads_unique_json
 from .model import Predicate, Subject, VCRError
 from .profile import validate_n1_profile
 from .sign.base import Signer, SigningTier
-from .statement import build_statement, statement_bytes
-from .store import SealStore
+from .statement import build_statement, parse_statement, statement_bytes
+from .store import SealStore, claimed_subject
 
 
 def assemble(store: SealStore, subject: Subject) -> Predicate:
-    """Collect every stored check for a subject into one predicate."""
+    """Collect every stored check for a subject into one predicate.
+
+    Kind and media type must be the stored ones: they select the rules that apply, so a
+    skill bundle sealed as a plain artifact would escape the agent-tooling profile. The
+    name is only a label and may differ.
+    """
     entries = store.read_for_subject(subject.digest)
     if not entries:
         raise VCRError(f"no stored check-results for subject digest {subject.digest[:12]}...")
+    rows = [row for row in store.read() if claimed_subject(row.payload) == subject.digest]
+    stored = sorted({_kind_and_type(row.result().subject) for row in rows})
+    if len(stored) > 1:
+        raise VCRError(
+            f"the store holds checks for this file under more than one kind or media type "
+            f"({'; '.join(stored)}), and one seal carries one; put the checks to seal in a new store, "
+            "all with the same kind and media type"
+        )
+    if stored and stored != [_kind_and_type(subject)]:
+        raise VCRError(
+            f"the checks were stored for {stored[0]}, but the seal is asked for {_kind_and_type(subject)}"
+        )
     return Predicate(subject=subject, checks=entries)
+
+
+def _kind_and_type(subject: Subject) -> str:
+    media_type = "no media type" if subject.media_type is None else f"media type {subject.media_type!r}"
+    return f"kind {subject.kind!r} with {media_type}"
 
 
 @dataclass(frozen=True)
@@ -56,7 +79,7 @@ def sign_local(predicate: Predicate, signer: Signer, *, public: bool = False) ->
         raise VCRError(
             f"public N1 seals must be T2 keyless; refusing to sign public seal at tier {signer.tier.value}"
         )
-    payload = statement_bytes(predicate)
+    payload = _readable_statement(predicate)
     envelope = Envelope(
         payload=payload,
         payload_type=PAYLOAD_TYPE,
@@ -74,9 +97,17 @@ def sign_keyless(predicate: Predicate, *, identity_token: str | None = None) -> 
         validate_agent_tooling_profile(predicate, public=True)
     from .sign.keyless import sign_statement_keyless
 
+    _readable_statement(predicate)
     statement = build_statement(predicate)
     bundle_json = sign_statement_keyless(statement, identity_token=identity_token)
     return Seal(tier=SigningTier.T2, statement=statement, bundle_json=bundle_json)
+
+
+def _readable_statement(predicate: Predicate) -> bytes:
+    """The Statement bytes to sign. Raises VCRError when the verifier would refuse to read them."""
+    payload = statement_bytes(predicate)
+    parse_statement(loads_unique_json(payload))
+    return payload
 
 
 def _pae(payload: bytes) -> bytes:

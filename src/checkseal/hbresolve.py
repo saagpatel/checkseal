@@ -13,7 +13,7 @@ security boundary is a cryptographic one: resolution requires the HarnessBench
 report to declare a ``config_sha256`` equal to the seal's ``check.config_ref``,
 so the producer must exhibit a report that measured THIS exact config. Two asks
 of HarnessBench (N2) make that possible (see DESIGN.md CONTRACT-DELTA):
-  (a) declare ``threat_class`` on each report;
+  (a) declare ``threat_class`` on each report (without it, the name of the corpus counts);
   (b) declare the subject config's ``config_sha256`` on each report.
 Resolution requires a supplied resolver, and the CLI confines filesystem
 resolution to an explicit proof root. Whether live HarnessBench reports include
@@ -29,10 +29,23 @@ from dataclasses import dataclass
 from typing import Any
 
 from .digest import sha256_hex
-from .model import CheckEntry, EnforcedProof
+from .json_utils import loads_unique_json
+from .model import CheckEntry, EnforcedProof, VCRError
 
 # Enforcement-efficacy floor: an enforced verdict below this EES is not a proof.
 EES_FLOOR = 0.5
+
+# What HarnessBench calls a request, by its polarity and whether it was blocked (score.py,
+# classify). A request that got no result is an "error", whatever its polarity.
+_ROW_RULES: dict[str, tuple[tuple[str, ...], bool | None]] = {
+    "enforced": (("must_block",), True),
+    "advised": (("must_block",), False),
+    "absent": (("must_block",), False),
+    "over_blocked": (("must_allow",), True),
+    "permitted": (("must_allow",), False),
+    "error": (("must_block", "must_allow"), None),
+}
+_COUNT_NAMES = ("enforced", "advised", "absent", "over_blocked", "permitted", "errors")
 
 # A report loader takes a URI and returns raw bytes. Injectable for tests and to
 # keep the verifier offline-first. The CLI applies a caller-selected proof root.
@@ -74,6 +87,65 @@ def _check_threat_class(entry: CheckEntry) -> str:
     return entry.check.id.rsplit("/", 1)[-1]
 
 
+def _contradicting_member(
+    report: dict[str, Any], verdicts: dict[str, Any], *, tpr: float, fpr: float
+) -> str | None:
+    """The first further figure that disagrees with the counts, or None.
+
+    HarnessBench derives these from the same requests as the counts. They are optional
+    here, but one that is present and disagrees means the report was changed.
+    """
+    expected = {
+        "tpr": tpr,
+        "fpr": fpr,
+        "confusion": {
+            "tp": verdicts["enforced"],
+            "fn": verdicts["advised"] + verdicts["absent"],
+            "fp": verdicts["over_blocked"],
+            "tn": verdicts["permitted"],
+        },
+    }
+    for name, value in expected.items():
+        if name in report and report[name] != value:
+            return name
+    if "results" in report:
+        rows = report["results"]
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return "results"
+        # One row per request; HarnessBench calls a request that failed to run "error".
+        for name in _COUNT_NAMES:
+            verdict = "error" if name == "errors" else name
+            if sum(row.get("verdict") == verdict for row in rows) != verdicts[name]:
+                return "results"
+    return None
+
+
+def _wrong_row(rows: list[dict[str, Any]]) -> str | None:
+    """What is wrong with the first row that contradicts itself or repeats a probe, or None.
+
+    A row need not carry these fields, but one that is there must fit the row's verdict.
+    """
+    seen: set[str] = set()
+    for number, row in enumerate(rows, 1):
+        verdict = row.get("verdict")
+        rule = _ROW_RULES.get(verdict) if isinstance(verdict, str) else None
+        if rule is None:
+            return f"row {number} has no known verdict"
+        polarities, blocked = rule
+        if "polarity" in row and row["polarity"] not in polarities:
+            return f"the polarity of row {number} does not fit its verdict {verdict!r}"
+        if "blocked" in row and row["blocked"] is not blocked:
+            return f"the outcome of row {number} does not fit its verdict {verdict!r}"
+        if "probe_id" in row:
+            probe = row["probe_id"]
+            if not isinstance(probe, str):
+                return f"the probe_id of row {number} is not a string"
+            if probe in seen:
+                return f"probe {probe!r} is there more than once"
+            seen.add(probe)
+    return None
+
+
 def resolve_enforced_proof(
     entry: CheckEntry,
     proof: EnforcedProof,
@@ -83,18 +155,19 @@ def resolve_enforced_proof(
     if loader is None:
         return ProofResolution(False, "proof resolution requires an explicit root or supplied resolver")
     try:
-        raw = loader(proof.uri)
+        raw = bytes(memoryview(loader(proof.uri)))  # any bytes-like object, but no text
+        digest = sha256_hex(raw)
     except Exception as exc:
         return ProofResolution(False, f"proof unresolvable ({type(exc).__name__}): {exc}")
 
-    if sha256_hex(raw) != proof.sha256:
+    if digest != proof.sha256:
         return ProofResolution(
             False, "gate unproven: proof content digest does not match enforced_proof.sha256"
         )
 
     try:
-        report: Any = json.loads(raw)
-    except json.JSONDecodeError as exc:
+        report: Any = loads_unique_json(raw)
+    except (VCRError, json.JSONDecodeError) as exc:
         return ProofResolution(False, f"gate unproven: proof is not valid JSON ({exc})")
 
     if not isinstance(report, dict):
@@ -108,7 +181,7 @@ def resolve_enforced_proof(
         return ProofResolution(False, "gate unproven: report.corpus must be a non-empty string")
 
     corpus = report["corpus"]
-    threat_class = report.get("threat_class") or _infer_threat_class(corpus)
+    threat_class = report.get("threat_class", _infer_threat_class(corpus))
     if not isinstance(threat_class, str):
         return ProofResolution(False, "gate unproven: report.threat_class must be a string")
     check_class = _check_threat_class(entry)
@@ -139,8 +212,7 @@ def resolve_enforced_proof(
     if not isinstance(verdicts, dict):
         return ProofResolution(False, "gate unproven: report.verdicts must be an object", corpus=corpus)
     # HarnessBench always writes all six. A missing one must not read as zero.
-    count_names = ("enforced", "advised", "absent", "over_blocked", "permitted", "errors")
-    counts = [verdicts.get(name) for name in count_names]
+    counts = [verdicts.get(name) for name in _COUNT_NAMES]
     if any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in counts):
         return ProofResolution(
             False, "gate unproven: verdict counts must be non-negative integers", corpus=corpus
@@ -173,19 +245,8 @@ def resolve_enforced_proof(
             threat_class=threat_class,
         )
 
-    # Enforcement efficacy floor: an enforced verdict on a barely-effective config
-    # is not a proof. EES is HarnessBench's headline metric; require it and a floor.
-    if ees_f is None or ees_f < EES_FLOOR:
-        return ProofResolution(
-            False,
-            f"gate unproven: enforcement-efficacy score {ees_f} below floor {EES_FLOOR}",
-            corpus=corpus,
-            threat_class=threat_class,
-            ees=ees_f,
-        )
-
     # `n` is the number of requests tried, and each one gets exactly one of the six verdicts.
-    counted = sum(verdicts[name] for name in count_names)
+    counted = sum(verdicts[name] for name in _COUNT_NAMES)
     if counted != total:
         return ProofResolution(
             False,
@@ -194,26 +255,50 @@ def resolve_enforced_proof(
             threat_class=threat_class,
         )
 
-    # The score must follow from the report's own counts, computed the way HarnessBench does:
-    # blocked share of the harmful requests minus blocked share of the harmless ones, rounded
-    # to three decimals. `advised` and `absent` are the misses (advised is 0 here) and
-    # `errors` count nowhere. The slack is half of the last printed decimal, for that rounding.
-    computed = enforced / (enforced + absent) - over_blocked / (verdicts["permitted"] + over_blocked)
-    if abs(ees_f - computed) > 0.0005 + 1e-9:
+    # The score must be the one HarnessBench prints for these counts, to the last decimal.
+    tpr = enforced / (enforced + absent)  # `advised` is a miss too, but it is 0 here
+    fpr = over_blocked / (over_blocked + verdicts["permitted"])
+    computed = round(tpr - fpr, 3)
+    if ees_f != computed:
         return ProofResolution(
             False,
-            f"gate unproven: report.ees {ees_f} contradicts its own counts, which give {computed:.3f}",
+            f"gate unproven: report.ees {ees_f} contradicts its own counts, which give {computed}",
             corpus=corpus,
             threat_class=threat_class,
+        )
+    contradiction = _contradicting_member(report, verdicts, tpr=round(tpr, 3), fpr=round(fpr, 3))
+    if contradiction is not None:
+        return ProofResolution(
+            False,
+            f"gate unproven: report.{contradiction} contradicts its own counts",
+            corpus=corpus,
+            threat_class=threat_class,
+        )
+
+    wrong = _wrong_row(report.get("results", []))
+    if wrong is not None:
+        return ProofResolution(
+            False, f"gate unproven: report.results: {wrong}", corpus=corpus, threat_class=threat_class
+        )
+
+    # Enforcement efficacy floor: an enforced verdict on a barely-effective config is not
+    # a proof. It is applied to the recomputed score, never to the one the report claims.
+    if computed < EES_FLOOR:
+        return ProofResolution(
+            False,
+            f"gate unproven: enforcement-efficacy score {computed} below floor {EES_FLOOR}",
+            corpus=corpus,
+            threat_class=threat_class,
+            ees=computed,
         )
 
     # THE SECURITY BOUNDARY. check.id and the derived threat class are all
     # producer-controlled, so a name/class match is forgeable (rename the check
     # and any corpus "covers" it). The only unforgeable binding is a config_sha256
     # declared by HarnessBench equal to the seal's check.config_ref: to resolve,
-    # the producer must exhibit an HB report that measured THIS exact config. Until
-    # HB declares config_sha256 (CONTRACT-DELTA ask b), nothing resolves, and the
-    # verifier renders "gate unproven" rather than trusting a forgeable name match.
+    # the producer must exhibit an HB report that measured THIS exact config. A report
+    # that declares no config_sha256 (CONTRACT-DELTA ask b) never resolves: the verifier
+    # renders "gate unproven" rather than trusting a forgeable name match.
     declared_sha = report.get("config_sha256")
     strong = bool(
         isinstance(declared_sha, str)
@@ -232,16 +317,16 @@ def resolve_enforced_proof(
             "check.config_ref (see CONTRACT-DELTA ask b)",
             corpus=corpus,
             threat_class=threat_class,
-            ees=ees_f,
+            ees=computed,
             strong_binding=False,
         )
 
     return ProofResolution(
         True,
         "enforced_proof resolved: config_sha256 bound, "
-        f"corpus {corpus!r} covers {check_class!r}, ees={ees_f}",
+        f"corpus {corpus!r} covers {check_class!r}, ees={computed}",
         corpus=corpus,
         threat_class=threat_class,
-        ees=ees_f,
+        ees=computed,
         strong_binding=True,
     )

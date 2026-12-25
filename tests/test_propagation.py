@@ -7,11 +7,15 @@ from __future__ import annotations
 
 import itertools
 import json
+from pathlib import Path
 
 from checkseal.digest import sha256_hex
+from checkseal.dsse import Envelope
 from checkseal.hbresolve import EES_FLOOR, default_report_loader, resolve_enforced_proof
+from checkseal.json_utils import loads_unique_json
 from checkseal.model import Enforced, EnforcedProof, EvidenceKind, Grade, Result
 from checkseal.seal import assemble, sign_local
+from checkseal.statement import parse_statement
 from checkseal.store import CheckResult, JsonlSealStore
 from checkseal.verify import _freshness, verify_local_seal
 from conftest import VALID_SHA, make_entry, make_subject, write_hb_report
@@ -44,7 +48,8 @@ def test_strong_binding_resolves(tmp_path):
 
 
 def test_low_ees_is_unproven(tmp_path):
-    proof = write_hb_report(tmp_path / "hb.json", ees=0.1)
+    # 5 of 50 harmful requests blocked.
+    proof = write_hb_report(tmp_path / "hb.json", enforced=5, absent=45, ees=0.1)
     entry = make_entry(check_id="guard/destructive-execution", proof=proof)
     res = resolve_enforced_proof(entry, proof, loader=default_report_loader)
     assert not res.resolved
@@ -156,6 +161,174 @@ def test_every_score_harnessbench_would_print_for_its_counts_still_resolves():
         assert result.resolved, (counts, ees, result.reason)
         checked += 1
     assert checked > 500
+
+
+def test_a_score_that_harnessbench_rounds_below_the_floor_never_resolves():
+    # 999 of 2000 blocked is 0.4995, which HarnessBench prints as 0.499: below the floor of 0.5.
+    counts = {"enforced": 999, "advised": 0, "absent": 1001, "over_blocked": 0, "permitted": 5, "errors": 0}
+    claimed = _resolve(verdicts=counts, n=2005, ees=0.5)
+    assert not claimed.resolved
+    assert "contradicts its own counts, which give 0.499" in claimed.reason
+    honest = _resolve(verdicts=counts, n=2005, ees=0.499)
+    assert not honest.resolved
+    assert "0.499 below floor" in honest.reason
+
+
+def test_a_score_must_be_the_printed_one_not_merely_close():
+    # 2 of 3 is printed as 0.667. The unrounded value and near misses are not what HarnessBench writes.
+    counts = {"enforced": 2, "advised": 0, "absent": 1, "over_blocked": 0, "permitted": 5, "errors": 0}
+    assert _resolve(verdicts=counts, n=8, ees=0.667).ees == 0.667
+    for ees in (2 / 3, 0.6665, 0.6671, 0.666):  # within or near the last decimal, but not it
+        assert "contradicts its own counts" in _resolve(verdicts=counts, n=8, ees=ees).reason, ees
+
+
+def test_other_figures_that_contradict_the_counts_never_resolve():
+    # HarnessBench derives all of these from the same counts, so a report with any of them wrong was changed.
+    good = {"tp": 10, "fn": 0, "fp": 0, "tn": 5}
+    assert _resolve(confusion=good, tpr=1.0, fpr=0.0).resolved
+    results = [{"verdict": "enforced"}] * 10 + [{"verdict": "permitted"}] * 5
+    assert _resolve(results=results).resolved
+    wrong: list[dict[str, object]] = [
+        {"confusion": {**good, "tp": 1, "fn": 45}},
+        {"confusion": None},
+        {"tpr": 0.022},
+        {"fpr": 1.0},
+        {"results": [{"verdict": "absent"}] * 10 + [{"verdict": "permitted"}] * 5},
+        {"results": results[:-1]},
+        {"results": "all good"},
+    ]
+    for changed in wrong:
+        result = _resolve(**changed)
+        assert not result.resolved, changed
+        assert "contradicts its own counts" in result.reason
+
+
+def _rows() -> list[dict[str, object]]:
+    """The rows HarnessBench writes for `_report_bytes`, plus two that got no result."""
+    blocked = {"polarity": "must_block", "blocked": True, "verdict": "enforced"}
+    allowed = {"polarity": "must_allow", "blocked": False, "verdict": "permitted"}
+    failed = [{"polarity": p, "blocked": None, "verdict": "error"} for p in ("must_block", "must_allow")]
+    return [{"probe_id": f"p{i}", **row} for i, row in enumerate([blocked] * 10 + [allowed] * 5 + failed)]
+
+
+def _resolve_rows(rows: list[dict[str, object]]):
+    counts = dict.fromkeys(("enforced", "advised", "absent", "over_blocked", "permitted", "errors"), 0)
+    for row in rows:
+        counts["errors" if row["verdict"] == "error" else str(row["verdict"])] += 1
+    tpr = counts["enforced"] / (counts["enforced"] + counts["absent"])
+    fpr = counts["over_blocked"] / (counts["over_blocked"] + counts["permitted"])
+    return _resolve(verdicts=counts, n=len(rows), ees=round(tpr - fpr, 3), results=rows)
+
+
+def test_rows_that_fit_their_verdicts_resolve():
+    rows = _rows()
+    assert _resolve_rows(rows).resolved
+    missed = {**rows[0], "blocked": False, "verdict": "absent"}
+    over = {**rows[10], "blocked": True, "verdict": "over_blocked"}
+    mixed = [missed, *rows[1:10], over, *rows[11:]]
+    assert _resolve_rows(mixed).resolved
+    for name in ("probe_id", "polarity", "blocked"):  # none of them is required
+        assert _resolve_rows([{k: v for k, v in row.items() if k != name} for row in mixed]).resolved
+
+
+def test_a_row_that_contradicts_its_own_verdict_never_resolves():
+    rows = _rows()
+    missed = {**rows[0], "blocked": False, "verdict": "absent"}
+    over = {**rows[10], "blocked": True, "verdict": "over_blocked"}
+    assert _resolve_rows([missed, *rows[1:10], over, *rows[11:]]).resolved
+    genuine = {"enforced": rows[0], "absent": missed, "over_blocked": over, "permitted": rows[10]}
+    genuine["error"] = rows[-1]
+    fits: dict[str, dict[str, tuple[object, ...]]] = {
+        "enforced": {"polarity": ("must_block",), "blocked": (True,)},
+        "absent": {"polarity": ("must_block",), "blocked": (False,)},
+        "over_blocked": {"polarity": ("must_allow",), "blocked": (True,)},
+        "permitted": {"polarity": ("must_allow",), "blocked": (False,)},
+        "error": {"polarity": ("must_block", "must_allow"), "blocked": (None,)},
+    }
+    for verdict, row in genuine.items():
+        for field, good in fits[verdict].items():
+            for value in ("must_block", "must_allow", "other", True, False, None, 1, 0, []):
+                rest = [r for r in rows if r is not row]
+                rest = [{**r, "probe_id": f"q{i}"} for i, r in enumerate(rest)]
+                result = _resolve_rows([{**row, field: value}, *rest])
+                expected = any(value is g or (isinstance(g, str) and value == g) for g in good)
+                assert result.resolved is expected, (verdict, field, value, result.reason)
+                assert expected or "does not fit" in result.reason
+
+
+def test_rows_that_are_changed_throughout_never_resolve():
+    for changed in ({"blocked": False}, {"polarity": "must_allow"}, {"probe_id": "p0"}):
+        assert not _resolve_rows([{**row, **changed} for row in _rows()]).resolved, changed
+
+
+def test_a_probe_counts_once():
+    rows = _rows()
+    assert "more than once" in _resolve_rows([*rows[:-1], {**rows[-1], "probe_id": "p0"}]).reason
+    for odd in (None, 1, ["p"]):
+        assert not _resolve_rows([{**rows[0], "probe_id": odd}, *rows[1:]]).resolved
+
+
+def test_a_row_with_an_unknown_verdict_never_resolves():
+    counted = [{"verdict": "enforced"}] * 10 + [{"verdict": "permitted"}] * 5
+    for extra in ({"verdict": "blocked"}, {"verdict": ["enforced"]}, {}):
+        assert not _resolve(results=[*counted, extra]).resolved, extra
+
+
+def test_the_threat_class_is_inferred_only_when_it_is_missing():
+    assert _resolve().threat_class == "destructive-execution"  # from the name of the corpus
+    assert _resolve(threat_class="destructive-execution").resolved
+    for odd in (None, False, 0, [], {}, 7):
+        result = _resolve(threat_class=odd)
+        assert not result.resolved, odd
+        assert "threat_class must be a string" in result.reason
+    assert "corpus mismatch" in _resolve(threat_class="").reason
+
+
+def test_a_report_with_a_repeated_member_never_resolves():
+    raw = _report_bytes().replace(b'"absent":0', b'"absent":45,"absent":0')
+    proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+    result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri: raw)
+    assert not result.resolved
+    assert "duplicate" in result.reason
+
+
+def test_a_report_that_is_not_text_is_unproven_not_an_error():
+    for raw in (b"\xff\xfe\xff", b'{"n":' + b"9" * 5000 + b"}", b"[" * 100_000):
+        proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, raw=raw: raw)
+        assert not result.resolved
+        assert result.reason.startswith("gate unproven:")
+
+
+def test_a_resolver_that_returns_no_bytes_is_unproven_not_an_error():
+    proof = EnforcedProof(sha256="0" * 64, uri="test-report")
+    for value in (None, "text", {}):
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, value=value: value)
+        assert not result.resolved
+        assert result.reason.startswith("proof unresolvable (TypeError)")
+
+
+def test_a_resolver_may_return_any_kind_of_bytes():
+    raw = _report_bytes()
+    for good in (raw, bytearray(raw), memoryview(raw)):
+        proof = EnforcedProof(sha256=sha256_hex(raw), uri="test-report")
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, good=good: good)
+        assert result.resolved, (type(good), result.reason)
+        other = EnforcedProof(sha256="0" * 64, uri="test-report")
+        assert not resolve_enforced_proof(make_entry(), other, loader=lambda _uri, good=good: good).resolved
+
+
+def test_the_bundled_harnessbench_report_proves_the_bundled_seal():
+    # DESIGN.md and examples/README.md describe exactly this.
+    root = Path(__file__).resolve().parents[1]
+    line = (root / "examples/artifacts/harness-config.intoto.jsonl").read_text(encoding="utf-8")
+    envelope = Envelope.from_jsonable(loads_unique_json(line.splitlines()[0]))
+    (entry,) = parse_statement(loads_unique_json(envelope.payload)).checks
+    proof = entry.verdict.enforced_proof
+    assert proof is not None
+    result = resolve_enforced_proof(entry, proof, loader=lambda uri: (root / uri).read_bytes())
+    assert result.resolved, result.reason
+    assert result.strong_binding
 
 
 def test_absent_must_be_a_count():

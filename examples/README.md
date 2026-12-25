@@ -25,7 +25,7 @@ supports.
 ## Verify it yourself
 
 ```bash
-PYTHONPATH=src python -m checkseal verify examples/artifacts/field-manual.intoto.jsonl \
+checkseal verify examples/artifacts/field-manual.intoto.jsonl \
   --subject /path/to/session-42-field-manual.md \
   --pubkey examples/artifacts/field-manual.verify-key.pem
 ```
@@ -36,7 +36,8 @@ This demo is **T1** (local Ed25519 — the committed `.verify-key.pem` is the
 matching public key). A *public* seal on saagarpatel.dev must be **T2** (Sigstore
 keyless), produced by `.github/workflows/seal.yml` so the signature is
 identity-bound with a Rekor transparency-log entry. Regenerate with
-`examples/seal_field_manual.py`.
+`examples/seal_field_manual.py`. It takes only the rights record named above, by its
+digest, because it always seals a pass. Any other record stops it.
 
 ---
 
@@ -78,7 +79,7 @@ channel before attempting signature verification; generating a new key will not
 verify the existing seal. With that key:
 
 ```bash
-PYTHONPATH=src python -m checkseal verify examples/artifacts/harness-config.intoto.jsonl \
+checkseal verify examples/artifacts/harness-config.intoto.jsonl \
   --subject examples/artifacts/harnessbench-semantic-clean-room.config-manifest.json \
   --pubkey /path/to/matching-public-key.pem \
   --proof-root .

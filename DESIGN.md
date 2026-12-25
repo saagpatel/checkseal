@@ -46,6 +46,9 @@ store behind a narrow `SealStore` interface deliberately shaped to be satisfiabl
 by a VL `LedgerAdapter`. The optional adapter exists in `src/checkseal/vlstore.py`;
 it is not wired into the CLI or currently scheduled for expansion. VL's retention
 (VL-4) and provenance typing (VL-1) remain the reasons to choose it for a fleet.
+When a store recorded a different trust than the payload claims, the lower one goes into the
+seal and the stored payload stays as it was. So an `operator` claim that VL lowered to `agent`
+cannot back grade C evidence until an operator promotes the record in the ledger.
 
 **D2 — Serialization → standalone `.intoto.jsonl`, DSSE-wrapped.** in-toto's
 native form; C2PA embedding reserved as a pluggable backend (Risk #2 mitigation
@@ -60,8 +63,9 @@ eligible Grade-A checks; evidence content remains producer-trusted.
 **D4 — `examples/receipts.html` verify → CLI is the full contract, page is an
 honest subset.** The browser page recomputes the live subject digest, checks
 Statement/predicate coupling and the Ed25519 signature, and renders `trust_floor`.
-It does not verify Rekor inclusion, re-execute checks, or resolve HarnessBench
-proofs. Evidence digests remain producer assertions in both clients.
+A genuine seal in which no check passed does not read as PASS there. The page does not
+verify Rekor inclusion, re-execute checks, resolve HarnessBench proofs or apply the
+profile rules. Evidence digests remain producer assertions in both clients.
 
 ## CONTRACT-DELTA FOR HOME BASE
 
@@ -81,17 +85,23 @@ check's threat class is derived from `check.id`, which is producer-controlled, s
 a producer can rename a check to make any corpus "cover" it. The only unforgeable
 binding is a cryptographic one, so `resolve_enforced_proof` requires:
 
-1. Declare `threat_class` on each report (defense-in-depth; the semantic class
-   the corpus tests).
+1. A threat class that matches the check (defense-in-depth; the semantic class the
+   corpus tests). A report should declare `threat_class`, and a declared value must be
+   a string. Without one, the class is inferred from the corpus name:
+   `asi05-destructive-execution` gives `destructive-execution`.
 2. **Declare the subject config's `config_sha256` on each report** — this is a
    hard precondition, not a nicety. Resolution requires the report's
    `config_sha256` to equal the seal's `check.config_ref`, so a producer must
    exhibit a HarnessBench report that measured THIS exact config.
 
-Until a HarnessBench report provides (2), **nothing resolves**: the verifier renders "gate
-unproven (weak binding)" and an enforced seal cannot pass. This is an external
-report-contract dependency. The rename attack and the weak-binding refusal are locked by
-`tests/test_propagation.py`.
+A report without (2) **never resolves**: the verifier renders "gate unproven (weak
+binding)" and the enforced seal cannot pass. The rename attack and the weak-binding
+refusal are locked by `tests/test_propagation.py`.
+
+The figures of a report must agree with each other as well: the score with the counts,
+the counts with the rows in `results`, and each row's verdict with its `polarity` and
+`blocked`. Each `probe_id` counts once. Only the verdict
+is required in a row; the other three are checked when they are there.
 
 ## Modeling choices I own (flagged, not core-schema changes)
 
@@ -134,8 +144,8 @@ for its live tier.
 
 A subject-class profile layered on N1 for seals over agent skills and MCP
 servers — see `docs/profile-agent-tooling.md` (normative) and
-`src/checkseal/profile_agent_tooling.py` (producer-side validator; composes
-with `validate_n1_profile`). It changes no core field: subject class rides
+`src/checkseal/profile_agent_tooling.py` (the validator, used
+before signing and by the verifier; composes with `validate_n1_profile`). It changes no core field: subject class rides
 `kind="artifact"` + a profile-owned `mediaType` vocabulary, so it forks nothing
 and needed no schema delta to ship (the additive `skill_bundle`/`mcp_server`
 subject kinds were signed off 2026-08-24 and adopted). Designation N3,
@@ -151,18 +161,17 @@ is reserved so the manifest lands later without a breaking change.
 
 ## Verification status
 
-`cryptography` present, `sigstore` absent (T2 is CI-exercised). 32 tests pass,
-including the post-review regression suite (`tests/test_propagation.py`).
+`make check` runs the whole suite, including the post-review regressions in
+`tests/test_propagation.py`. It does not contact Sigstore.
 
-CLI proof example, two cases:
-- The repository's `semantic-clean-room.v1.json` sample lacks `config_sha256`,
-  so verification renders "gate unproven (weak binding)" and FAIL.
-- An in-memory N2-shaped test report that declares `config_sha256` resolves
-  synthetically (corpus covers the check, ees=1.0, config-sha bound). It is not
-  evidence that a live HarnessBench report has that field or that a hosted proof passes.
+The bundled report `examples/artifacts/harnessbench-semantic-clean-room.v1.json`
+declares `config_sha256`, and it proves the enforced claim in the bundled
+`harness-config.intoto.jsonl`. A test checks this. The same report without
+`config_sha256`, or with another one, renders "gate unproven (weak binding)" and
+the verdict is FAIL.
 
-The live HarnessBench report contract remains unverified here. A public enforced
-seal cannot pass without a report that supplies the matching config digest.
+Local tests say nothing about reports that HarnessBench makes elsewhere. An
+enforced seal cannot pass without a report that supplies the matching config digest.
 
 ## Review
 

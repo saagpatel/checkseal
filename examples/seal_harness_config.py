@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 from pathlib import Path
 
 from checkseal.digest import sha256_file, sha256_hex
+from checkseal.files import check_outputs
 from checkseal.hbresolve import resolve_enforced_proof
 from checkseal.model import (
     Authority,
@@ -70,6 +72,10 @@ def main() -> None:
     ap.add_argument("--key", help="T1 private key; omit for store-only (CI T2) mode")
     ap.add_argument("--out", help="T1 seal output; omit for store-only (CI T2) mode")
     args = ap.parse_args()
+    check_outputs(
+        {"--store": args.store, "--out": args.out},
+        {"--subject": args.subject, "--report": args.report, "--key": args.key},
+    )
     _refuse_unless(
         bool(args.key) == bool(args.out),
         "--key and --out must be given together (T1 demo) or both omitted (store-only for CI T2)",
@@ -124,20 +130,21 @@ def main() -> None:
     resolution = resolve_enforced_proof(gate, proof, loader=lambda _uri: raw_report)
     _refuse_unless(resolution.resolved, resolution.reason)
 
+    signer = load_private_signer(args.key) if args.key else None  # before anything is stored
     store = JsonlSealStore(args.store)
     store.append(CheckResult(subject, gate))
 
-    if args.key:
+    if signer is not None:
         predicate = assemble(store, subject)
-        signer = load_private_signer(args.key)
         seal = sign_local(predicate, signer, public=False)
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(seal.to_intoto_jsonl() + "\n")
         print(f"sealed 1 enforced check for {subject.name} (T1) -> {args.out}")
     else:
         print(f"populated store with 1 enforced check for {subject.name} -> {args.store}")
-        print(f"  next: checkseal seal-keyless --store {args.store} --subject {args.subject} \\")
-        print(f"        --name {args.name} --kind harness_config --out harness-config.sigstore.json")
+        words = ["checkseal", "seal-keyless", "--store", args.store, "--subject", args.subject]
+        words += [f"--name={args.name}", "--kind", "harness_config", "--out", "harness-config.sigstore.json"]
+        print(f"  next: {shlex.join(words)}")
     print(f"  subject (config) sha256 : {subject_digest}")
     print(f"  == report config_sha256 : {config_sha}")
     print(

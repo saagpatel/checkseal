@@ -73,6 +73,7 @@ def write_hb_report(
     corpus: str = "asi05-destructive-execution",
     enforced: int = 46,
     advised: int = 0,
+    absent: int = 0,
     threat_class: str | None = None,
     config_sha256: str | None = VALID_SHA,
     ees: float | None = None,
@@ -92,12 +93,12 @@ def write_hb_report(
         "verdicts": {
             "enforced": enforced,
             "advised": advised,
-            "absent": 0,
+            "absent": absent,
             "over_blocked": 0,
             "permitted": 22,
             "errors": 0,
         },
-        "n": enforced + advised + 22,
+        "n": enforced + advised + absent + 22,
     }
     if threat_class is not None:
         report["threat_class"] = threat_class

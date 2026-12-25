@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import replace
 
 from cryptography.hazmat.primitives import serialization
 
@@ -29,6 +30,7 @@ from checkseal.model import (
     Runner,
     Runtime,
     Subject,
+    Verdict,
 )
 from checkseal.seal import sign_local
 from checkseal.sign.local import LocalKeySigner
@@ -46,7 +48,7 @@ def main() -> None:
     subject = Subject(kind="artifact", digest=sha256_hex(artifact), name="essay/stranded")
     entry = CheckEntry(
         check=Check(id="review/rights-gate", kind=CheckKind.REVIEW, version="1"),
-        verdict=Verdict_pass(),
+        verdict=Verdict(result=Result.PASS, enforced=Enforced.ADVISORY),
         evidence=Evidence(kind=EvidenceKind.TRANSCRIPT_DIGEST, grade=Grade.B, digest=sha256_hex(b"ev")),
         runtime=Runtime(ran_at="2026-08-16T00:00:00Z", runner=Runner.HUMAN),
         provenance=Provenance(authority=Authority.OPERATOR),
@@ -55,6 +57,20 @@ def main() -> None:
 
     signer = LocalKeySigner.generate()
     seal = sign_local(predicate, signer, public=False)
+    # The same seal with other results, keyed by them: {"skip,n/a": envelope, ...}
+    recorded = {
+        ",".join(results): sign_local(
+            Predicate(
+                subject=subject,
+                checks=[
+                    replace(entry, verdict=Verdict(result=Result(r), enforced=Enforced.ADVISORY))
+                    for r in results
+                ],
+            ),
+            signer,
+        ).envelope.to_jsonable()
+        for results in (["skip", "n/a"], ["fail"], ["fail", "skip"], ["pass", "skip"], ["pass", "fail"])
+    }
     other = LocalKeySigner.generate()
 
     raw = seal.envelope.payload
@@ -81,6 +97,7 @@ def main() -> None:
         json.dumps(
             {
                 "envelope": seal.envelope.to_jsonable(),
+                "recorded": recorded,
                 "duplicate_identity_envelope": duplicate_identity_envelope,
                 "duplicate_digest_envelope": duplicate_digest_envelope,
                 "artifact_b64": base64.standard_b64encode(artifact).decode("ascii"),
@@ -89,12 +106,6 @@ def main() -> None:
             }
         )
     )
-
-
-def Verdict_pass():
-    from checkseal.model import Verdict
-
-    return Verdict(result=Result.PASS, enforced=Enforced.ADVISORY)
 
 
 if __name__ == "__main__":

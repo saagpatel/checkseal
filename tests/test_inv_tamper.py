@@ -32,7 +32,7 @@ from _invariant_support import (
 )
 from checkseal.dsse import PAYLOAD_TYPE, Envelope, Signature, pae
 from checkseal.json_utils import loads_unique_json
-from checkseal.model import VCRError
+from checkseal.model import VCRError, checks_pass
 
 ED25519_L = 2**252 + 27742317777372353535851937790883648493
 
@@ -52,7 +52,7 @@ def test_untampered_seal_verifies(case: SealCase) -> None:
     out = verify_line(case.line, artifact=case.artifact, case=case)
     assert out.accepted, out.describe()
     assert out.report is not None
-    assert out.report.ok == all(e.verdict.result.is_ok for e in case.predicate.checks)
+    assert out.report.ok == checks_pass(e.verdict.result for e in case.predicate.checks)
 
 
 # INV-T1 / T2: single byte and single bit flips of the signed payload ----------

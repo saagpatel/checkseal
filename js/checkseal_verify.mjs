@@ -3,16 +3,19 @@
 // This is the /receipts verifier. It does the steps a browser CAN do soundly and
 // says loudly which it cannot. It deliberately does NOT claim to be the full
 // Verifier Contract: re-execution (step 3), enforced_proof resolution against
-// HarnessBench (step 4), and full Rekor inclusion-proof checking are CLI-only.
+// HarnessBench (step 4), full Rekor inclusion-proof checking and the profile rules
+// (N1 and agent tooling) are CLI-only.
 //
 // What it DOES check:
 //   1. recompute the live subject digest (SubtleCrypto) and compare to the seal.
 //   2. the DSSE payload's Statement subject matches the predicate subject
 //      (no showing one subject in the envelope and another in the claim).
-//   3. the Ed25519 signature over the DSSE PAE (T1 seals, or a T2 bundle whose
-//      signing key is supplied out of band), honouring the keyid hint exactly as
-//      the Python verifier does.
+//   3. the Ed25519 signature over the DSSE PAE (T1 seals only), honouring the keyid
+//      hint exactly as the Python verifier does. A T2 Sigstore bundle has another
+//      format and an ECDSA key, so only the CLI can check it.
 //   5. render trust_floor per check, never a bare "enforced".
+//   and say whether the recorded checks passed. A genuine seal can record failures or
+//   checks that never ran, so authenticSubset alone does not mean that anything passed.
 //
 // Honest subset: it parses envelopes and Statements with the same rules as the
 // Python CLI (canonical padded base64, strict JSON, the vendored VCR v0.2 schema),
@@ -43,8 +46,13 @@ const AUTHORITIES = ["operator", "agent", "ingested"];
 const NOT_CHECKED = [
   "step 3 re-execution of enforced Grade-A checks",
   "step 4 enforced_proof resolution against HarnessBench",
-  "step 2 full Rekor inclusion-proof (only the signature is checked here)",
+  "step 2 Rekor inclusion proof, log time and the signer's certificate (only the signature is checked here)",
+  "profile rules (E1: enforced needs grade A, or grade B with a config_ref; grade C needs operator authority; " +
+    "reviewer-id only with grade C; the agent-tooling profile)",
 ];
+
+const FAILED_RESULTS = ["fail", "error", "over_blocked"];
+const NOT_RUN_RESULTS = ["skip", "n/a"];
 
 const subtle = (globalThis.crypto || {}).subtle;
 
@@ -195,6 +203,15 @@ export function parseUniqueJson(text) {
   return value;
 }
 
+// The envelope in the bytes of a .intoto.jsonl file, read as checkseal.verify.load_envelope
+// does: strict UTF-8, no byte order mark, one JSON line, only JSON whitespace around it.
+export function parseSealFile(bytes) {
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const [first, ...rest] = text.split(/\r\n|\r|\n/);
+  ensure(rest.every((line) => /^[ \t]*$/.test(line)), "the file holds more than one line");
+  return parseUniqueJson(first); // JSON.parse skips JSON whitespace and nothing else
+}
+
 // ---- envelope and Statement validation (mirrors checkseal.dsse / model / statement) ----
 
 function str(value, ctx, maxLen) {
@@ -314,6 +331,7 @@ function parseEnvelope(envelope) {
 function failedReport(subjectReason, signatureReason) {
   return {
     authenticSubset: false,
+    checksPassed: false,
     malformed: true,
     subjectCoupled: false,
     subjectDigestOk: false,
@@ -327,18 +345,28 @@ function failedReport(subjectReason, signatureReason) {
 
 // Call parseUniqueJson on the raw DSSE line before passing its parsed object.
 // This function cannot detect duplicate keys in an object that is already parsed.
-// publicKeyRaw: 32-byte Uint8Array Ed25519 public key (T1: supplied out of band;
-// T2: extracted from the bundle's Fulcio cert by the caller). Returns the report.
+// publicKeyRaw: 32-byte Uint8Array Ed25519 public key, supplied out of band. Returns the report.
 // Untrusted input never makes it throw: every malformed or tampered envelope or
 // payload produces a failed report.
 export async function verifySeal({ envelope, artifactBytes, publicKeyRaw }) {
   if (!subtle) throw new Error("WebCrypto SubtleCrypto is unavailable in this environment");
+  let report;
   try {
-    return await verifyParsed(envelope, artifactBytes, publicKeyRaw);
+    report = await verifyParsed(envelope, artifactBytes, publicKeyRaw);
   } catch (err) {
     // Defence in depth: the validators above should leave nothing to catch.
-    return failedReport("payload is malformed or tampered", `verifier error: ${err && err.message}`);
+    report = failedReport("payload is malformed or tampered", `verifier error: ${err && err.message}`);
   }
+  // The reasons are the only free text, and some quote the seal.
+  report.subjectReason = oneLine(report.subjectReason);
+  report.signatureReason = oneLine(report.signatureReason);
+  return report;
+}
+
+// Escapes what could start a new line or change how text is shown: control characters,
+// line and paragraph separators, direction marks and other invisible formatting.
+export function oneLine(text) {
+  return String(text).replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
 }
 
 async function verifyParsed(envelope, artifactBytes, publicKeyRaw) {
@@ -412,6 +440,7 @@ async function verifyParsed(envelope, artifactBytes, publicKeyRaw) {
   const authenticSubset = subjectCoupled && subjectDigestOk && signatureOk;
   return {
     authenticSubset, // the browser-checkable subset only; NOT the full contract
+    checksPassed: somePassed(entries) && !entries.some((e) => FAILED_RESULTS.includes(e.result)),
     subjectCoupled,
     subjectDigestOk,
     subjectReason,
@@ -422,6 +451,20 @@ async function verifyParsed(envelope, artifactBytes, publicKeyRaw) {
   };
 }
 
+function somePassed(entries) { return entries.some((e) => e.result === "pass"); }
+
+// The recorded result in words. A skipped check must not look like one that passed.
+export function resultText(result) {
+  return NOT_RUN_RESULTS.includes(result) ? `${result} (not run)` : result;
+}
+
+// The one line to show for a report: PASS only when at least one check passed.
+export function subsetVerdict(r) {
+  if (!r.authenticSubset) return "FAIL";
+  if (!somePassed(r.entries)) return "authentic, but NO CHECK PASSED";
+  return r.checksPassed ? "PASS" : "authentic, but NOT EVERY CHECK PASSED";
+}
+
 export function renderReport(r) {
   const lines = [
     `subject digest: ${r.subjectDigestOk ? "OK" : "MISMATCH"} - ${r.subjectReason}`,
@@ -429,9 +472,10 @@ export function renderReport(r) {
     `signature: ${r.signatureOk ? "OK" : "INVALID"} - ${r.signatureReason}`,
   ];
   for (const e of r.entries) {
-    lines.push(`  - ${e.checkId}: result=${e.result} floor=${e.trustFloor} (${e.trustFloorLabel})`);
+    lines.push(`  - ${e.checkId}: result=${resultText(e.result)} floor=${e.trustFloor} (${e.trustFloorLabel})`);
   }
-  lines.push(`browser-checkable subset: ${r.authenticSubset ? "PASS" : "FAIL"}`);
+  lines.push(`checks passed: ${r.checksPassed ? "yes" : "NO"}`);
+  lines.push(`browser-checkable subset: ${subsetVerdict(r)}`);
   lines.push(`NOT checked here (run the CLI): ${r.notChecked.join("; ")}`);
   return lines.join("\n");
 }

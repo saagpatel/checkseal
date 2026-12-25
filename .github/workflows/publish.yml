@@ -165,7 +165,7 @@ jobs:
         run: |
           uv venv --quiet venv
           uv pip install --quiet --python venv/bin/python "$(ls "$PWD"/dist/*.whl)[vl]"
-          venv/bin/python - <<'PY'
+          venv/bin/python -I - <<'PY'
           from importlib.metadata import metadata
 
           import checkseal

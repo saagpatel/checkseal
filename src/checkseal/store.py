@@ -10,6 +10,10 @@ layer, so this interface is deliberately shaped to be satisfiable by a VL
     source_trust  = provenance.authority (operator | agent | ingested)
     durable       = keep past retention pruning
 
+In a ledger the ``source_trust`` and the payload's own claim can differ, because it may lower
+the trust of what is written to it. Then the lower of the two goes into a seal. The JSONL
+store never lowers anything, so there a difference is refused.
+
 A JSONL store ships here; a VL-backed store is an optional extra post-skeleton,
 where VL's retention (VL-4) and provenance typing (VL-1) earn their place for a
 real fleet. Both satisfy ``SealStore``.
@@ -18,11 +22,15 @@ real fleet. Both satisfy ``SealStore``.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from .digest import canonical_bytes
-from .model import Authority, CheckEntry, Subject, _require
+from .files import append_whole
+from .json_utils import loads_unique_json
+from .model import Authority, CheckEntry, Subject, VCRError, _require
 
 
 @dataclass(frozen=True)
@@ -53,14 +61,81 @@ class T0Record:
     created_at: str
 
     def result(self) -> CheckResult:
-        return CheckResult.from_jsonable(json.loads(self.payload))
+        """The result exactly as it was stored, with the authority the payload claims."""
+        return CheckResult.from_jsonable(loads_unique_json(self.payload))
+
+
+# Most trusted last.
+_TRUST_ORDER = (Authority.INGESTED, Authority.AGENT, Authority.OPERATOR)
+
+
+def effective_entry(entry: CheckEntry, source_trust: Authority) -> CheckEntry:
+    """The entry to seal: its authority is the lower of what it claims and what the store recorded.
+
+    A payload is written by whoever ran the check, so it cannot raise its own trust. The
+    stored payload stays as it is.
+    """
+    authority = min(entry.provenance.authority, source_trust, key=_TRUST_ORDER.index)
+    return replace(entry, provenance=replace(entry.provenance, authority=authority))
+
+
+def readable_payload(result: CheckResult) -> str:
+    """The canonical JSON to store. Raises VCRError for a result that reading would refuse:
+    one such row in an append-only store would block every later seal from it."""
+    payload = canonical_bytes(result.to_jsonable()).decode("utf-8")
+    CheckResult.from_jsonable(loads_unique_json(payload))
+    return payload
+
+
+def claimed_subject(payload: str) -> str | None:
+    """The subject digest a stored result names, or None when that cannot be read."""
+    try:
+        node = loads_unique_json(payload)
+    except (ValueError, RecursionError):
+        return None
+    for name in ("subject", "digest", "sha256"):
+        node = node.get(name) if isinstance(node, dict) else None
+    # Tolerant on purpose: a digest in capitals must reach the strict parser, not be skipped.
+    value = node.strip().lower() if isinstance(node, str) else ""
+    return value if re.fullmatch(r"[0-9a-f]{64}", value) else None
 
 
 @runtime_checkable
 class SealStore(Protocol):
     def append(self, result: CheckResult, *, durable: bool = True) -> int: ...
     def read(self) -> list[T0Record]: ...
-    def read_for_subject(self, subject_digest: str) -> list[CheckEntry]: ...
+    def read_for_subject(self, subject_digest: str) -> list[CheckEntry]:
+        """The entries to seal. None may claim more trust than the store recorded for it:
+        lower it with ``effective_entry``, or refuse."""
+        ...
+
+
+def _read_row(line: str, where: str) -> T0Record:
+    try:
+        d = loads_unique_json(line)
+        _require(isinstance(d, dict), "must be an object")
+        return T0Record(
+            id=int(d["id"]),
+            payload=str(d["payload"]),
+            source_trust=Authority(str(d["source_trust"])),
+            durable=bool(d["durable"]),
+            created_at=str(d["created_at"]),
+        )
+    except KeyError as exc:
+        raise VCRError(f"{where} is not a store record: missing member {exc}") from exc
+    except (ValueError, TypeError) as exc:
+        raise VCRError(f"{where} is not a store record: {exc}") from exc
+
+
+def _line(rid: int, result: CheckResult, payload: str, *, durable: bool) -> bytes:
+    row = {
+        "id": rid,
+        "payload": payload,
+        "source_trust": result.entry.provenance.authority.value,
+        "durable": durable,
+        "created_at": result.entry.runtime.ran_at,
+    }
+    return json.dumps(row, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
 
 
 class JsonlSealStore(SealStore):
@@ -70,49 +145,70 @@ class JsonlSealStore(SealStore):
         self._path = path
 
     def append(self, result: CheckResult, *, durable: bool = True) -> int:
-        rid = self._next_id()
-        row = {
-            "id": rid,
-            "payload": canonical_bytes(result.to_jsonable()).decode("utf-8"),
-            "source_trust": result.entry.provenance.authority.value,
-            "durable": durable,
-            "created_at": result.entry.runtime.ran_at,
-        }
-        with open(self._path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
-        return rid
+        return self._add([result], durable=durable, only_new=False)[0]
 
-    def read(self) -> list[T0Record]:
-        rows: list[T0Record] = []
+    def append_new(self, results: Iterable[CheckResult]) -> int:
+        """Store the results that are not there yet, all in one write. Returns how many were new.
+
+        For a command that may be run again: the store only grows, and a check stored twice
+        would be sealed twice.
+        """
+        return len(self._add(list(results), durable=True, only_new=True))
+
+    def _add(self, results: list[CheckResult], *, durable: bool, only_new: bool) -> list[int]:
+        """Returns the ids of the added rows."""
+        payloads = [readable_payload(result) for result in results]  # before the file is touched
+        ids: list[int] = []
+
+        def lines() -> bytes:
+            rows = self.read()
+            known = {row.payload for row in rows} if only_new else set()
+            next_id = rows[-1].id + 1 if rows else 1
+            out = b""
+            for result, payload in zip(results, payloads, strict=True):
+                if payload not in known:
+                    out += _line(next_id + len(ids), result, payload, durable=durable)
+                    ids.append(next_id + len(ids))
+            return out
+
+        append_whole(self._path, lines)
+        return ids
+
+    def _numbered(self) -> list[tuple[str, T0Record]]:
+        """Every row, with the place to name in an error."""
+        rows: list[tuple[str, T0Record]] = []
         try:
             with open(self._path, encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    d: dict[str, Any] = json.loads(line)
-                    rows.append(
-                        T0Record(
-                            id=int(d["id"]),
-                            payload=str(d["payload"]),
-                            source_trust=Authority(str(d["source_trust"])),
-                            durable=bool(d["durable"]),
-                            created_at=str(d["created_at"]),
-                        )
-                    )
+                for number, line in enumerate(fh, 1):
+                    if line.strip():
+                        where = f"{self._path} line {number}"
+                        rows.append((where, _read_row(line, where)))
         except FileNotFoundError:
             return []
         return rows
 
-    def read_for_subject(self, subject_digest: str) -> list[CheckEntry]:
-        """Every check entry whose subject digest matches (many checks / one subject)."""
-        out: list[CheckEntry] = []
-        for row in self.read():
-            res = row.result()  # parse each row once
-            if res.subject.digest == subject_digest:
-                out.append(res.entry)
-        return out
+    def read(self) -> list[T0Record]:
+        return [row for _where, row in self._numbered()]
 
-    def _next_id(self) -> int:
-        rows = self.read()
-        return (rows[-1].id + 1) if rows else 1
+    def read_for_subject(self, subject_digest: str) -> list[CheckEntry]:
+        """Every check entry whose subject digest matches (many checks / one subject).
+
+        A malformed result about another subject does not stand in the way. One whose subject
+        cannot be read could be about this one, so it raises.
+        """
+        out: list[CheckEntry] = []
+        for where, row in self._numbered():
+            if claimed_subject(row.payload) not in (subject_digest, None):
+                continue
+            try:
+                res = row.result()
+            except ValueError as exc:
+                raise VCRError(f"{where} holds a malformed check result: {exc}") from exc
+            # This store writes both from the same value, so a difference means an edited file.
+            claimed = res.entry.provenance.authority
+            if row.source_trust is not claimed:
+                raise VCRError(
+                    f"{where} is marked {row.source_trust.value!r}, but its result claims {claimed.value!r}"
+                )
+            out.append(res.entry)
+        return out

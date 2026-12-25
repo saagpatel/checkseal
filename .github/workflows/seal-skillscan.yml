@@ -44,7 +44,7 @@ jobs:
 
       - name: Ingest the vendored report (identity re-derived from the cloned bytes)
         run: |
-          python -m checkseal seal-skillscan \
+          python -I -m checkseal seal-skillscan \
             --report "$REPORT" \
             --bundle "/tmp/skills/$SKILL_PATH" \
             --store t0.jsonl \
@@ -53,28 +53,45 @@ jobs:
 
       - name: Mint the public T2 keyless seal
         run: |
-          python -m checkseal seal-keyless \
+          python -I -m checkseal seal-keyless \
             --store t0.jsonl \
             --subject subject.manifest.json \
             --name "$NAME" \
             --kind skill_bundle \
             --media-type application/vnd.checkseal.bundle-manifest+json \
-            --out skillscan.sigstore.json
+            --out skillscan.unverified.sigstore.json
 
+      # --authentic-only: a scan that found something is a result to publish, not a broken
+      # seal. Signature, identity, subject digest and the agent-tooling rules still decide.
       - name: Self-verify the bundle (full Verifier Contract)
+        id: verify
         env:
           EXPECTED_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/seal-skillscan.yml@${{ github.ref }}
           EXPECTED_ISSUER: https://token.actions.githubusercontent.com
         run: |
-          python -m checkseal verify-keyless skillscan.sigstore.json \
+          python -I -m checkseal verify-keyless skillscan.unverified.sigstore.json \
             --subject subject.manifest.json \
             --identity "$EXPECTED_IDENTITY" \
-            --issuer "$EXPECTED_ISSUER"
+            --issuer "$EXPECTED_ISSUER" \
+            --authentic-only
+          mv -- skillscan.unverified.sigstore.json skillscan.sigstore.json  # the plain name means: checked
 
       - name: Upload the T2 seal + subject manifest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          if-no-files-found: error
           name: skillscan-t2-seal
           path: |
             skillscan.sigstore.json
+            subject.manifest.json
+
+      # Signing has already left its public log entry. If the check did not pass or could not run
+      # (Sigstore out of reach), keep the file, but only as unverified. The job still fails.
+      - name: Keep a signed seal that was not verified
+        if: ${{ always() && steps.verify.outcome != 'success' && hashFiles('skillscan.unverified.sigstore.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skillscan-t2-seal-unverified
+          path: |
+            skillscan.unverified.sigstore.json
             subject.manifest.json
