@@ -375,7 +375,8 @@ def test_freshness_bound_fails_closed(max_age: int | None, integrated: Any, now:
         t = int(integrated) if shape == "normal" and integrated is not None else 0
     except (TypeError, ValueError):
         t = 0
-    assert ok is (t > 0 and now - t <= max_age)
+    # A log time may be at most five minutes ahead of this clock.
+    assert ok is (t > 0 and -300 <= now - t <= max_age)
 
 
 # INV-P7: keyless (T2) path gates external work on subject + freshness ---------

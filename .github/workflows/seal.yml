@@ -18,8 +18,11 @@ on:
         description: "Subject name recorded in the seal"
         required: true
       kind:
-        description: "Subject kind"
+        description: "Subject kind: artifact, harness_config, skill_bundle or mcp_server"
         default: artifact
+      media_type:
+        description: "Subject media type. Required for skill_bundle and mcp_server"
+        default: ""
       proof_root:
         description: "For enforced checks: folder in this repository that holds their HarnessBench reports"
         default: ""
@@ -51,6 +54,7 @@ jobs:
           CS_SUBJECT: ${{ inputs.subject }}
           CS_NAME: ${{ inputs.name }}
           CS_KIND: ${{ inputs.kind }}
+          CS_MEDIA_TYPE: ${{ inputs.media_type }}
           CS_PROOF_ROOT: ${{ inputs.proof_root }}
         run: |
           if [ -n "$CS_PROOF_ROOT" ]; then
@@ -60,11 +64,16 @@ jobs:
               *) echo "::error::proof_root is outside the repository"; exit 1 ;;
             esac
           fi
+          media=()
+          if [ -n "$CS_MEDIA_TYPE" ]; then
+            media=("--media-type=$CS_MEDIA_TYPE")
+          fi
           python -m checkseal seal-keyless \
             --store "$CS_STORE" \
             --subject "$CS_SUBJECT" \
             --name "$CS_NAME" \
             --kind "$CS_KIND" \
+            "${media[@]}" \
             --out seal.sigstore.json
       # --authentic-only: a genuine seal that records a failed check must still be delivered.
       # Signature, identity, subject digest and every enforced proof are checked all the same.

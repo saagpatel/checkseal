@@ -14,6 +14,8 @@
 //      signing key is supplied out of band), honouring the keyid hint exactly as
 //      the Python verifier does.
 //   5. render trust_floor per check, never a bare "enforced".
+//   and say whether the recorded checks passed. A genuine seal can record failures or
+//   checks that never ran, so authenticSubset alone does not mean that anything passed.
 //
 // Honest subset: it parses envelopes and Statements with the same rules as the
 // Python CLI (canonical padded base64, strict JSON, the vendored VCR v0.2 schema),
@@ -44,9 +46,13 @@ const AUTHORITIES = ["operator", "agent", "ingested"];
 const NOT_CHECKED = [
   "step 3 re-execution of enforced Grade-A checks",
   "step 4 enforced_proof resolution against HarnessBench",
-  "step 2 full Rekor inclusion-proof (only the signature is checked here)",
-  "profile rules (evidence needed for enforced and grade C, agent-tooling profile)",
+  "step 2 Rekor inclusion proof, log time and the signer's certificate (only the signature is checked here)",
+  "profile rules (E1: enforced needs grade A, or grade B with a config_ref; grade C needs operator authority; " +
+    "the agent-tooling profile)",
 ];
+
+const FAILED_RESULTS = ["fail", "error", "over_blocked"];
+const NOT_RUN_RESULTS = ["skip", "n/a"];
 
 const subtle = (globalThis.crypto || {}).subtle;
 
@@ -316,6 +322,7 @@ function parseEnvelope(envelope) {
 function failedReport(subjectReason, signatureReason) {
   return {
     authenticSubset: false,
+    checksPassed: false,
     malformed: true,
     subjectCoupled: false,
     subjectDigestOk: false,
@@ -414,6 +421,7 @@ async function verifyParsed(envelope, artifactBytes, publicKeyRaw) {
   const authenticSubset = subjectCoupled && subjectDigestOk && signatureOk;
   return {
     authenticSubset, // the browser-checkable subset only; NOT the full contract
+    checksPassed: somePassed(entries) && !entries.some((e) => FAILED_RESULTS.includes(e.result)),
     subjectCoupled,
     subjectDigestOk,
     subjectReason,
@@ -424,6 +432,20 @@ async function verifyParsed(envelope, artifactBytes, publicKeyRaw) {
   };
 }
 
+function somePassed(entries) { return entries.some((e) => e.result === "pass"); }
+
+// The recorded result in words. A skipped check must not look like one that passed.
+export function resultText(result) {
+  return NOT_RUN_RESULTS.includes(result) ? `${result} (not run)` : result;
+}
+
+// The one line to show for a report: PASS only when at least one check passed.
+export function subsetVerdict(r) {
+  if (!r.authenticSubset) return "FAIL";
+  if (!somePassed(r.entries)) return "authentic, but NO CHECK PASSED";
+  return r.checksPassed ? "PASS" : "authentic, but NOT EVERY CHECK PASSED";
+}
+
 export function renderReport(r) {
   const lines = [
     `subject digest: ${r.subjectDigestOk ? "OK" : "MISMATCH"} - ${r.subjectReason}`,
@@ -431,9 +453,10 @@ export function renderReport(r) {
     `signature: ${r.signatureOk ? "OK" : "INVALID"} - ${r.signatureReason}`,
   ];
   for (const e of r.entries) {
-    lines.push(`  - ${e.checkId}: result=${e.result} floor=${e.trustFloor} (${e.trustFloorLabel})`);
+    lines.push(`  - ${e.checkId}: result=${resultText(e.result)} floor=${e.trustFloor} (${e.trustFloorLabel})`);
   }
-  lines.push(`browser-checkable subset: ${r.authenticSubset ? "PASS" : "FAIL"}`);
+  lines.push(`checks passed: ${r.checksPassed ? "yes" : "NO"}`);
+  lines.push(`browser-checkable subset: ${subsetVerdict(r)}`);
   lines.push(`NOT checked here (run the CLI): ${r.notChecked.join("; ")}`);
   return lines.join("\n");
 }

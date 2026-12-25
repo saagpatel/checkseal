@@ -7,11 +7,15 @@ from __future__ import annotations
 
 import itertools
 import json
+from pathlib import Path
 
 from checkseal.digest import sha256_hex
+from checkseal.dsse import Envelope
 from checkseal.hbresolve import EES_FLOOR, default_report_loader, resolve_enforced_proof
+from checkseal.json_utils import loads_unique_json
 from checkseal.model import Enforced, EnforcedProof, EvidenceKind, Grade, Result
 from checkseal.seal import assemble, sign_local
+from checkseal.statement import parse_statement
 from checkseal.store import CheckResult, JsonlSealStore
 from checkseal.verify import _freshness, verify_local_seal
 from conftest import VALID_SHA, make_entry, make_subject, write_hb_report
@@ -213,6 +217,27 @@ def test_a_report_that_is_not_text_is_unproven_not_an_error():
         result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, raw=raw: raw)
         assert not result.resolved
         assert result.reason.startswith("gate unproven:")
+
+
+def test_a_resolver_that_returns_no_bytes_is_unproven_not_an_error():
+    proof = EnforcedProof(sha256="0" * 64, uri="test-report")
+    for value in (None, "text", {}):
+        result = resolve_enforced_proof(make_entry(), proof, loader=lambda _uri, value=value: value)
+        assert not result.resolved
+        assert result.reason.startswith("proof unresolvable (TypeError)")
+
+
+def test_the_bundled_harnessbench_report_proves_the_bundled_seal():
+    # DESIGN.md and examples/README.md describe exactly this.
+    root = Path(__file__).resolve().parents[1]
+    line = (root / "examples/artifacts/harness-config.intoto.jsonl").read_text(encoding="utf-8")
+    envelope = Envelope.from_jsonable(loads_unique_json(line.splitlines()[0]))
+    (entry,) = parse_statement(loads_unique_json(envelope.payload)).checks
+    proof = entry.verdict.enforced_proof
+    assert proof is not None
+    result = resolve_enforced_proof(entry, proof, loader=lambda uri: (root / uri).read_bytes())
+    assert result.resolved, result.reason
+    assert result.strong_binding
 
 
 def test_absent_must_be_a_count():

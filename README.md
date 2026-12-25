@@ -28,10 +28,11 @@ checkseal verify artifact.intoto.jsonl --subject ./artifact --pubkey pub.pem
 
 Public seals must use T2 Sigstore keyless signing from an environment with an
 OIDC credential. The manual workflow is
-[`.github/workflows/seal.yml`](.github/workflows/seal.yml). It hands over every
+[`.github/workflows/seal.yml`](https://github.com/saagpatel/checkseal/blob/main/.github/workflows/seal.yml). It hands over every
 authentic seal, also one that records a failed check, so read the results before
 you publish it. For enforced checks, give it the folder with their HarnessBench
-reports as `proof_root`.
+reports as `proof_root`. For a skill or an MCP server, give it the `media_type`
+that `checkseal seal-skillscan` recorded in the store.
 
 ## Verification
 
@@ -39,17 +40,17 @@ The CLI checks the live subject digest, signature, requested freshness, Grade A
 re-execution, and HarnessBench proof resolution when an explicit proof root or
 resolver is supplied. Proof and re-execution work runs only after authentication
 and subject binding succeed. The browser verifier at
-[`examples/receipts.html`](examples/receipts.html) checks a smaller subset: the
+[`examples/receipts.html`](https://github.com/saagpatel/checkseal/blob/main/examples/receipts.html) checks a smaller subset: the
 subject digest, Statement/predicate coupling, Ed25519 signature, and trust floor.
-It does not verify Rekor inclusion, re-execution, HarnessBench proofs, or the
-profile rules.
+It says when a genuine seal records no check that passed. It does not verify Rekor
+inclusion, re-execution, HarnessBench proofs, or the profile rules.
 
 ## Profiles
 
 The N1 profile applies to every seal. The agent-tooling profile constrains
 receipts for skills and MCP servers; see
-[`docs/profile-agent-tooling.md`](docs/profile-agent-tooling.md). The
-[Article 12 mapping](docs/article-12-mapping.md) is a schema note, not legal
+[`docs/profile-agent-tooling.md`](https://github.com/saagpatel/checkseal/blob/main/docs/profile-agent-tooling.md). The
+[Article 12 mapping](https://github.com/saagpatel/checkseal/blob/main/docs/article-12-mapping.md) is a schema note, not legal
 advice.
 
 ## Development verification

@@ -63,8 +63,9 @@ eligible Grade-A checks; evidence content remains producer-trusted.
 **D4 — `examples/receipts.html` verify → CLI is the full contract, page is an
 honest subset.** The browser page recomputes the live subject digest, checks
 Statement/predicate coupling and the Ed25519 signature, and renders `trust_floor`.
-It does not verify Rekor inclusion, re-execute checks, or resolve HarnessBench
-proofs. Evidence digests remain producer assertions in both clients.
+A genuine seal in which no check passed does not read as PASS there. The page does not
+verify Rekor inclusion, re-execute checks, resolve HarnessBench proofs or apply the
+profile rules. Evidence digests remain producer assertions in both clients.
 
 ## CONTRACT-DELTA FOR HOME BASE
 
@@ -91,10 +92,9 @@ binding is a cryptographic one, so `resolve_enforced_proof` requires:
    `config_sha256` to equal the seal's `check.config_ref`, so a producer must
    exhibit a HarnessBench report that measured THIS exact config.
 
-Until a HarnessBench report provides (2), **nothing resolves**: the verifier renders "gate
-unproven (weak binding)" and an enforced seal cannot pass. This is an external
-report-contract dependency. The rename attack and the weak-binding refusal are locked by
-`tests/test_propagation.py`.
+A report without (2) **never resolves**: the verifier renders "gate unproven (weak
+binding)" and the enforced seal cannot pass. The rename attack and the weak-binding
+refusal are locked by `tests/test_propagation.py`.
 
 ## Modeling choices I own (flagged, not core-schema changes)
 
@@ -154,18 +154,17 @@ is reserved so the manifest lands later without a breaking change.
 
 ## Verification status
 
-`cryptography` present, `sigstore` absent (T2 is CI-exercised). 32 tests pass,
-including the post-review regression suite (`tests/test_propagation.py`).
+`make check` runs the whole suite, including the post-review regressions in
+`tests/test_propagation.py`. It does not contact Sigstore.
 
-CLI proof example, two cases:
-- The repository's `semantic-clean-room.v1.json` sample lacks `config_sha256`,
-  so verification renders "gate unproven (weak binding)" and FAIL.
-- An in-memory N2-shaped test report that declares `config_sha256` resolves
-  synthetically (corpus covers the check, ees=1.0, config-sha bound). It is not
-  evidence that a live HarnessBench report has that field or that a hosted proof passes.
+The bundled report `examples/artifacts/harnessbench-semantic-clean-room.v1.json`
+declares `config_sha256`, and it proves the enforced claim in the bundled
+`harness-config.intoto.jsonl`. A test checks this. The same report without
+`config_sha256`, or with another one, renders "gate unproven (weak binding)" and
+the verdict is FAIL.
 
-The live HarnessBench report contract remains unverified here. A public enforced
-seal cannot pass without a report that supplies the matching config digest.
+Local tests say nothing about reports that HarnessBench makes elsewhere. An
+enforced seal cannot pass without a report that supplies the matching config digest.
 
 ## Review
 

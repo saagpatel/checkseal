@@ -120,10 +120,11 @@ def resolve_enforced_proof(
         return ProofResolution(False, "proof resolution requires an explicit root or supplied resolver")
     try:
         raw = loader(proof.uri)
+        digest = sha256_hex(raw)
     except Exception as exc:
         return ProofResolution(False, f"proof unresolvable ({type(exc).__name__}): {exc}")
 
-    if sha256_hex(raw) != proof.sha256:
+    if digest != proof.sha256:
         return ProofResolution(
             False, "gate unproven: proof content digest does not match enforced_proof.sha256"
         )
@@ -253,9 +254,9 @@ def resolve_enforced_proof(
     # producer-controlled, so a name/class match is forgeable (rename the check
     # and any corpus "covers" it). The only unforgeable binding is a config_sha256
     # declared by HarnessBench equal to the seal's check.config_ref: to resolve,
-    # the producer must exhibit an HB report that measured THIS exact config. Until
-    # HB declares config_sha256 (CONTRACT-DELTA ask b), nothing resolves, and the
-    # verifier renders "gate unproven" rather than trusting a forgeable name match.
+    # the producer must exhibit an HB report that measured THIS exact config. A report
+    # that declares no config_sha256 (CONTRACT-DELTA ask b) never resolves: the verifier
+    # renders "gate unproven" rather than trusting a forgeable name match.
     declared_sha = report.get("config_sha256")
     strong = bool(
         isinstance(declared_sha, str)

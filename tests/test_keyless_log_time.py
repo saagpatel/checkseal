@@ -202,6 +202,22 @@ def test_a_signed_log_time_decides(seal):
     assert "STALE" in stale.freshness_reason
 
 
+def test_a_log_time_ahead_of_this_clock_is_not_fresh(seal):
+    # Clocks differ a little, so up to five minutes is fine.
+    for ahead in (1, 300):
+        report = _verify(seal, max_age=DAY, now=SIGNED_AT - ahead)
+        assert report.ok, report.freshness_reason
+        assert "signed 0s ago" in report.freshness_reason
+    for ahead in (301, 400 * DAY):
+        report = _verify(seal, max_age=DAY, now=SIGNED_AT - ahead)
+        assert not report.freshness_ok
+        assert not report.ok
+        assert "check this computer's clock" in report.freshness_reason
+        assert "\n" not in report.freshness_reason
+        # Without the bound the clock plays no part.
+        assert _verify(seal, max_age=None, now=SIGNED_AT - ahead).ok
+
+
 def test_sigstore_refuses_a_time_the_log_did_not_sign(seal):
     _log_entry(seal)["integratedTime"] = str(NOW)
     for max_age in (None, DAY):
