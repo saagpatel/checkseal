@@ -21,6 +21,7 @@ attributable without re-running it, while claiming exactly the enforcement it ha
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,9 @@ VCR_V01_PREDICATE = "https://saagarpatel.dev/schema/vcr/v0.1"
 _SHA256_PREFIX = "sha256:"
 # What a judge record calls its evidence; both are sealed as a transcript digest.
 _EVIDENCE_KINDS = ("judge-verdict-digest", EvidenceKind.TRANSCRIPT_DIGEST.value)
+# operant-j/<harness>@<version>, as in every receipt under examples/artifacts.
+_JUDGE_RUNNER = re.compile(r"operant-j/([A-Za-z0-9._-]+)@[A-Za-z0-9._-]+")
+_NOT_A_JUDGE = (CheckKind.HUMAN.value, CheckKind.GUARD.value)
 _SUBJECT_MEDIA_TYPE = "application/x-operant-j-vcr+jsonl"
 
 
@@ -87,9 +91,9 @@ def entry_from_vcr_v01(record: dict[str, Any], *, runner: Runner = Runner.FLEET)
     verdict = pred.get("verdict") if isinstance(pred.get("verdict"), dict) else {}
     evidence = pred.get("evidence") if isinstance(pred.get("evidence"), dict) else {}
     runtime = pred.get("runtime") if isinstance(pred.get("runtime"), dict) else {}
-    provenance = pred.get("provenance") if isinstance(pred.get("provenance"), dict) else {}
+    provenance = pred.get("provenance")
     assert isinstance(check, dict) and isinstance(verdict, dict)
-    assert isinstance(evidence, dict) and isinstance(runtime, dict) and isinstance(provenance, dict)
+    assert isinstance(evidence, dict) and isinstance(runtime, dict)
 
     enforced = verdict.get("enforced")
     if enforced != Enforced.OBSERVED.value:
@@ -121,9 +125,13 @@ def entry_from_vcr_v01(record: dict[str, Any], *, runner: Runner = Runner.FLEET)
         check_field["config_ref"] = {"sha256": _bare_hex(cref.get("sha256"), "check.config_ref")}
 
     # The judge (an agent) asserted the ruling, whatever more the record claims. Never raise
-    # a record that says it was only ingested.
-    ingested = provenance.get("authority") == Authority.INGESTED.value
-    authority = Authority.INGESTED if ingested else Authority.AGENT
+    # a record that says it was only ingested, nor one that does not say who stands behind it.
+    if not isinstance(provenance, dict):
+        raise VCRError(f"record for check {check.get('id')!r} has no provenance object")
+    claimed = provenance.get("authority")
+    if claimed not in [a.value for a in Authority]:
+        raise VCRError(f"record for check {check.get('id')!r}: unknown provenance.authority {claimed!r}")
+    authority = Authority.INGESTED if claimed == Authority.INGESTED.value else Authority.AGENT
 
     entry_dict: dict[str, Any] = {
         "check": check_field,
@@ -152,14 +160,19 @@ def _require_judge_transcript(
         raise VCRError(f"{ctx}: a judge transcript is grade 'B', but this record has grade {grade!r}")
     if kind not in _EVIDENCE_KINDS:
         raise VCRError(f"{ctx}: evidence kind {kind!r} is not one of {_EVIDENCE_KINDS}")
-    # v0.1 has `category` where v0.2 has `kind`, so look at both, and at who ran it.
-    for field, value in (
-        ("check.kind", check.get("kind")),
-        ("check.category", check.get("category")),
-        ("runtime.runner", runtime.get("runner")),
-    ):
-        if value in (CheckKind.HUMAN.value, CheckKind.GUARD.value):
-            raise VCRError(f"{ctx}: {field} is {value!r}, not a judge")
+    # v0.1 has `category` where v0.2 has `kind`, so look at both.
+    for field in ("kind", "category"):
+        if field in check and (not isinstance(check[field], str) or _names_no_judge(check[field])):
+            raise VCRError(f"{ctx}: check.{field} is {check[field]!r}, not a judge")
+    runner = runtime.get("runner")
+    match = _JUDGE_RUNNER.fullmatch(runner) if isinstance(runner, str) else None
+    if match is None or _names_no_judge(match[1]):
+        raise VCRError(f"{ctx}: runner {runner!r} does not look like 'operant-j/<harness>@<version>'")
+
+
+def _names_no_judge(value: str) -> bool:
+    """Whether the part before the first ``/``, ``:`` or ``@`` is a human or a guard."""
+    return re.split("[/:@]", value)[0].strip().lower() in _NOT_A_JUDGE
 
 
 def _receipt_judge(records: list[dict[str, Any]], receipt_path: str | Path) -> dict[str, Any]:
@@ -168,8 +181,10 @@ def _receipt_judge(records: list[dict[str, Any]], receipt_path: str | Path) -> d
     several = isinstance(subject, list) and len(subject) > 1
     if several or any(r.get("subject") != subject for r in records):
         raise VCRError(f"{receipt_path} is about more than one judge; seal each judge's receipt on its own")
-    judge = subject[0] if isinstance(subject, list) and subject else {}
-    return judge if isinstance(judge, dict) else {}
+    judge = subject[0] if isinstance(subject, list) and subject else None
+    if not isinstance(judge, dict):
+        raise VCRError(f"{receipt_path} does not name its judge: subject must be a list with one object")
+    return judge
 
 
 def read_receipt(receipt_path: str | Path) -> list[dict[str, Any]]:
@@ -215,8 +230,8 @@ def ingest_operant_j_receipt(
 
     The subject is the receipt file itself, so a seal over it binds these exact results:
     altering the receipt breaks the subject digest at verify time. ``name`` defaults to
-    the judge identity recorded in the receipt. Raises VCRError when the records are about
-    different judges or repeat a check id.
+    the judge identity recorded in the receipt, and must be given when that has no usable
+    name. Raises VCRError when the records are not all about one judge or repeat a check id.
     """
     # One read for both, so the digest always belongs to the results that are sealed,
     # even when something writes to the file meanwhile.
@@ -230,7 +245,9 @@ def ingest_operant_j_receipt(
             raise VCRError(f"{receipt_path} has check {entry.check.id!r} more than once")
         seen.add(entry.check.id)
     if name is None:
-        name = str(judge.get("name") or "operant-j/judge-run")
+        name = judge.get("name")
+        if not isinstance(name, str) or not name:
+            raise VCRError(f"{receipt_path} gives its judge no usable name ({name!r}); pass name=")
     # Route through from_jsonable so the (untrusted) name is length-checked at ingest.
     subject = Subject.from_jsonable(
         {

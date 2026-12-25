@@ -380,3 +380,65 @@ def test_only_a_newline_ends_a_record(tmp_path, char):
     path = tmp_path / "vcr.jsonl"
     path.write_bytes(json.dumps(rec, ensure_ascii=False).encode() + b"\r\n")
     assert read_receipt(path) == [rec]
+
+
+@pytest.mark.parametrize(
+    "runner",
+    [
+        *("human/alice", "human:alice", "human@v1", "Human", "HUMAN/x", " human", "guard/x", "Guard:x"),
+        *("operant-j/human@v1", "operant-j/Guard@v1", "operant-j", "operant-j/agy", "operant-j/a/b@v1"),
+        *("other/agy@v1", "operant-j/agy@v1\n", "", None, ["operant-j/agy@v1"]),
+    ],
+)
+def test_only_an_operant_j_runner_counts_as_a_judge(runner):
+    rec = _vcr_record("case-one", "pass")
+    rec["predicate"]["runtime"]["runner"] = runner
+    with pytest.raises(VCRError, match="runner"):
+        entry_from_vcr_v01(rec)
+
+
+@pytest.mark.parametrize(
+    "value", ["human/alice", "human:alice", "human@x", "Human", " human ", "guard/x", ["human"], {}]
+)
+@pytest.mark.parametrize("field", ["kind", "category"])
+def test_a_check_by_a_human_or_guard_is_refused_in_any_spelling(field, value):
+    rec = _vcr_record("case-one", "pass")
+    rec["predicate"]["check"][field] = value
+    with pytest.raises(VCRError, match=f"check.{field}"):
+        entry_from_vcr_v01(rec)
+
+
+@pytest.mark.parametrize("provenance", [None, [], "ingested", 1, {}, {"authority": None}])
+def test_a_record_without_a_usable_provenance_is_refused(provenance):
+    rec = _vcr_record("case-one", "pass")
+    rec["predicate"]["provenance"] = provenance
+    with pytest.raises(VCRError, match="provenance"):
+        entry_from_vcr_v01(rec)
+
+
+@pytest.mark.parametrize("authority", ["Ingested", "ingested ", ["ingested"], "someone"])
+def test_an_unknown_authority_is_not_sealed_as_agent(authority):
+    rec = _vcr_record("case-one", "pass")
+    rec["predicate"]["provenance"]["authority"] = authority
+    with pytest.raises(VCRError, match="authority"):
+        entry_from_vcr_v01(rec)
+
+
+@pytest.mark.parametrize("name", [None, "my own name"])
+@pytest.mark.parametrize("subject", [[], {}, None, "a judge", ["a judge"], [None]])
+def test_a_receipt_without_one_subject_object_is_refused(tmp_path, subject, name):
+    rec = _vcr_record("case-one", "pass")
+    rec["subject"] = subject
+    with pytest.raises(VCRError, match="subject"):
+        ingest_operant_j_receipt(_write_receipt(tmp_path / "vcr.jsonl", [rec]), name=name)
+
+
+@pytest.mark.parametrize("judge", [["a"], None, "", 1, {}])
+def test_a_judge_without_a_name_needs_one_from_the_caller(tmp_path, judge):
+    rec = _vcr_record("case-one", "pass")
+    rec["subject"][0]["name"] = judge
+    receipt = _write_receipt(tmp_path / "vcr.jsonl", [rec])
+    with pytest.raises(VCRError, match="name"):
+        ingest_operant_j_receipt(receipt)
+    subject, _ = ingest_operant_j_receipt(receipt, name="my own name")
+    assert subject.name == "my own name"
