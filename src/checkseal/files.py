@@ -1,8 +1,9 @@
 """Safe output files for every command.
 
 ``check_outputs`` runs once per command, before anything is written or signed: no output may
-be a file the command also reads or writes, and each must be writable. ``atomic_output`` then
+be a file the command also reads or writes, and each must be writable. ``write_atomic`` then
 writes a file as a whole or not at all, and ``append_whole`` adds to one in the same way.
+``write_after`` is for content that must not get lost once it is made.
 """
 
 from __future__ import annotations
@@ -13,8 +14,7 @@ import stat
 import sys
 import tempfile
 import unicodedata
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from typing import IO
 
 try:
@@ -47,7 +47,7 @@ def _check_writable(option: str, path: str) -> None:
         raise ValueError(f"{option} must name a file, not {path!r}")
     if os.path.isdir(path):
         raise IsADirectoryError(errno.EISDIR, f"{option} is a folder", path)
-    folder = os.path.dirname(os.path.abspath(path))
+    folder = _folder(path)
     if not os.path.isdir(folder):
         raise FileNotFoundError(errno.ENOENT, f"the folder for {option} does not exist", folder)
     try:
@@ -62,6 +62,11 @@ def _check_writable(option: str, path: str) -> None:
         except OSError as exc:
             if exc.errno == errno.EPERM or os.name == "nt":
                 raise PermissionError(exc.errno, f"{option} is locked", path) from exc
+
+
+def _folder(path: str) -> str:
+    """The folder as given. abspath would turn "missing/../x" into a path that exists."""
+    return os.path.dirname(path) or os.curdir
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -85,7 +90,7 @@ def _spelling(name: str) -> str:
 
 def _is_inside(path: str, folder: str) -> bool:
     # Both the place that gets the new file and, for a link, the file it leads to.
-    for start in (os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.realpath(path)):
+    for start in (os.path.realpath(_folder(path)), os.path.realpath(path)):
         current = start
         while True:
             if os.path.isdir(current) and os.path.samefile(current, folder):
@@ -97,38 +102,66 @@ def _is_inside(path: str, folder: str) -> bool:
     return False
 
 
-@contextmanager
-def atomic_output(path: str, *, keep: bool = False) -> Iterator[IO[bytes]]:
-    """A temporary file in the same folder that takes the name `path` once the block succeeds.
-
-    Entering fails when the folder cannot be written, so work that cannot be undone, such as
-    a public signature, belongs inside the block. If the block fails, nothing is left behind.
-    If only the last step fails, `keep` leaves the content in the temporary file, which only
-    its owner can read, and says where it is.
-    """
-    fd, temporary = tempfile.mkstemp(prefix=".checkseal-", dir=os.path.dirname(os.path.abspath(path)))
-    complete = False
+def write_atomic(path: str, content: str | bytes) -> None:
+    """Write a file as a whole or not at all."""
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    fd, temporary = _temporary_beside(path)
     try:
-        with os.fdopen(fd, "wb") as fh:
-            yield fh
-            complete = True
-            fh.flush()
-            os.fsync(fh.fileno())
+        _write_and_sync(fd, data)
         os.replace(temporary, path)
     except BaseException:
-        if keep and complete:
-            print(f"checkseal: could not write {path}; the signed seal is in {temporary}", file=sys.stderr)
-        else:
-            try:
-                os.unlink(temporary)
-            except FileNotFoundError:
-                pass
+        _remove(temporary)
         raise
 
 
-def write_atomic(path: str, content: str | bytes) -> None:
-    with atomic_output(path) as fh:
-        fh.write(content.encode("utf-8") if isinstance(content, str) else content)
+def write_after(path: str, make: Callable[[], bytes]) -> None:
+    """Write what `make` returns, when making it cannot be undone, such as a public signature.
+
+    The temporary file is there before `make` runs. If a later step fails, the content is not
+    lost: it stays in that file, which only its owner can read, or is printed whole.
+    """
+    fd, temporary = _temporary_beside(path)
+    try:
+        data = make()
+    except BaseException:
+        os.close(fd)
+        _remove(temporary)
+        raise
+    try:
+        _write_and_sync(fd, data)
+    except BaseException:
+        _remove(temporary)
+        text = data.decode("utf-8", errors="replace").rstrip("\n")
+        print(
+            f"checkseal: could not write {path}; this is the signed seal, save the text between the lines:\n"
+            f"-----BEGIN CHECKSEAL SEAL-----\n{text}\n-----END CHECKSEAL SEAL-----",
+            file=sys.stderr,
+        )
+        raise
+    try:
+        os.replace(temporary, path)
+    except BaseException:
+        print(f"checkseal: could not write {path}; the signed seal is in {temporary}", file=sys.stderr)
+        raise
+
+
+def _temporary_beside(path: str) -> tuple[int, str]:
+    # realpath, because tempfile would shorten "link/.." without following the link.
+    return tempfile.mkstemp(prefix=".checkseal-", dir=os.path.realpath(_folder(path)))
+
+
+def _write_and_sync(fd: int, data: bytes) -> None:
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _remove(path: str) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
 
 
 def append_whole(path: str, data: bytes) -> None:

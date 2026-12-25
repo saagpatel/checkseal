@@ -214,6 +214,75 @@ def test_a_public_seal_that_cannot_take_its_name_is_kept(tmp_path, signed, monke
         assert stat.S_IMODE(kept[0].stat().st_mode) == 0o600
 
 
+@pytest.mark.parametrize("step", ["write", "fsync"])
+def test_a_public_seal_that_cannot_be_written_is_printed_whole(tmp_path, signed, monkeypatch, capsys, step):
+    files = _files(tmp_path, "seal-keyless")
+    before = _snapshot(tmp_path)
+    if step == "fsync":
+        monkeypatch.setattr(os, "fsync", _fail)
+    else:
+        real = os.fdopen
+
+        def full_disk(fd, mode):
+            fh = real(fd, mode, buffering=0)
+
+            class Full:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_exc):
+                    fh.close()
+
+                def write(self, data):
+                    fh.write(data[:5])
+                    _fail()
+
+            return Full()
+
+        monkeypatch.setattr(os, "fdopen", full_disk)
+    assert main(_command("seal-keyless", files)) == 2
+    assert len(signed) == 1
+    lines = capsys.readouterr().err.splitlines()
+    begin, end = lines.index("-----BEGIN CHECKSEAL SEAL-----"), lines.index("-----END CHECKSEAL SEAL-----")
+    assert lines[begin + 1 : end] == ['{"public": "seal"}']
+    assert not any("seal is in" in line for line in lines)
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize(("command", "output"), OUTPUTS)
+def test_a_folder_that_only_exists_after_tidying_the_path_does_not_count(
+    tmp_path, signed, monkeypatch, command, output
+):
+    monkeypatch.chdir(tmp_path)
+    files: dict[str, object] = dict(_files(tmp_path, command))
+    files[output] = os.path.join("nolink", "..", "x")
+    before = _snapshot(tmp_path)
+    assert main(_command(command, files)) == 2
+    assert signed == []
+    assert _snapshot(tmp_path) == before
+
+
+def test_a_path_through_a_link_and_back_goes_where_the_system_says(tmp_path, signed):
+    files = _files(tmp_path, "seal-keyless")
+    (tmp_path / "far" / "deep").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "far" / "deep", target_is_directory=True)
+    files["out"] = Path(os.path.join(str(tmp_path), "link", "..", "seal"))
+    assert main(_command("seal-keyless", files)) == 0
+    assert (tmp_path / "far" / "seal").read_bytes() == b'{"public": "seal"}'
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["far", "link", "work"]
+
+
+@pytest.mark.parametrize("command", ["seal", "seal-keyless"])
+@pytest.mark.parametrize("uri", [".", "", "/", "https://example.test/r.json", "missing.json"])
+def test_a_proof_address_that_is_no_file_does_not_block_a_seal(tmp_path, signed, monkeypatch, command, uri):
+    monkeypatch.chdir(tmp_path)
+    files = _files(tmp_path, command)
+    files["store"].unlink()
+    entry = make_entry(proof=EnforcedProof(sha256="0" * 64, uri=uri))
+    JsonlSealStore(str(files["store"])).append(CheckResult(make_subject(b"body"), entry))
+    assert main(_command(command, files)) == 0
+
+
 def test_a_local_seal_that_cannot_take_its_name_leaves_nothing(tmp_path, monkeypatch):
     files = _files(tmp_path, "seal")
     before = _snapshot(tmp_path)

@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 from .digest import sha256_file
-from .files import atomic_output, check_outputs, write_atomic
+from .files import check_outputs, write_after, write_atomic
 from .hbresolve import ReportLoader, default_report_loader
 from .model import CheckEntry, Predicate, Subject, SubjectKind
 from .seal import assemble, sign_local
@@ -52,10 +52,11 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
 
 
 def _protect_proofs(out: str, predicate: Predicate) -> None:
-    """The reports that stored checks point to are inputs too, as far as they are local files."""
-    uris = [e.verdict.enforced_proof.uri for e in predicate.checks if e.verdict.enforced_proof is not None]
-    for uri in uris:
-        check_outputs({"--out": out}, {"the proof report": uri.removeprefix("file://")})
+    """A report that a stored check points to is an input too, if the address leads to a file from here."""
+    proofs = [e.verdict.enforced_proof for e in predicate.checks if e.verdict.enforced_proof is not None]
+    for report in [proof.uri.removeprefix("file://") for proof in proofs]:
+        if os.path.isfile(report):
+            check_outputs({"--out": out}, {"the proof report": report})
 
 
 def _cmd_seal(args: argparse.Namespace) -> int:
@@ -290,10 +291,13 @@ def _cmd_seal_keyless(args: argparse.Namespace) -> int:
     )
     predicate = assemble(JsonlSealStore(args.store), subject)
     _protect_proofs(args.out, predicate)
+
     # Signing adds a permanent public log entry, so the output comes first.
-    with atomic_output(args.out, keep=True) as fh:
+    def sign() -> bytes:
         seal = sign_keyless(predicate, identity_token=args.identity_token)
-        fh.write((seal.bundle_json or "").encode("utf-8"))
+        return (seal.bundle_json or "").encode("utf-8")
+
+    write_after(args.out, sign)
     print(f"keyless-sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
     return 0
 
