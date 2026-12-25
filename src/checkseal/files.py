@@ -80,7 +80,8 @@ def check_outputs(
     """
     paths = [(option, path) for option, path in outputs.items() if path is not None]
     given = [(option, _check_writable(option, path, grows=option in grows)) for option, path in paths]
-    others = [(option, path) for option, path in inputs.items() if path]
+    # As Path does when an input is read: "scan.zip/" opens scan.zip.
+    others = [(option, str(Path(path))) for option, path in inputs.items() if path]
     for index, (option, path) in enumerate(given):
         for other, other_path in given[index + 1 :] + others:
             if _same_file(path, other_path):

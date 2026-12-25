@@ -281,6 +281,18 @@ def test_a_path_through_a_link_and_back_goes_where_the_system_says(tmp_path, sig
     assert sorted(p.name for p in tmp_path.iterdir()) == ["far", "link", "work"]
 
 
+def test_an_input_given_with_a_slash_at_the_end_is_not_overwritten(tmp_path):
+    files = {**_files(tmp_path, "seal-skillscan")}
+    archive = tmp_path / "scan.mcpb"
+    archive.write_bytes(b"scanned")
+    for option in ("bundle", "report", "key"):
+        with pytest.raises(ValueError, match="the same file"):
+            checkseal.files.check_outputs({"--out": str(archive)}, {f"--{option}": f"{archive}/"})
+    files["bundle"], files["out"] = f"{archive}/", archive
+    assert main(_command("seal-skillscan", files)) == 2
+    assert archive.read_bytes() == b"scanned"
+
+
 @pytest.mark.parametrize(
     ("link", "written"),
     [
