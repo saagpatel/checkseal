@@ -18,14 +18,12 @@ import shlex
 import signal
 import subprocess
 import sys
-import tempfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from typing import IO
+from collections.abc import Callable
 
 from .digest import sha256_file
+from .files import atomic_output, check_outputs, write_atomic
 from .hbresolve import ReportLoader, default_report_loader
-from .model import CheckEntry, Subject, SubjectKind
+from .model import CheckEntry, Predicate, Subject, SubjectKind
 from .seal import assemble, sign_local
 from .store import JsonlSealStore
 from .verify import verify_local_seal
@@ -33,45 +31,15 @@ from .verify import verify_local_seal
 REEXEC_TIMEOUT_SECONDS = 30
 
 
-@contextmanager
-def _atomic_output(path: str) -> Iterator[IO[bytes]]:
-    """A temporary file in the same folder that takes the name `path` once the block succeeds.
-
-    Entering fails when the folder cannot be written, so work that cannot be undone, such as
-    a public signature, belongs inside the block. After a failure nothing is left behind.
-    """
-    if os.path.isdir(path):
-        raise IsADirectoryError(errno.EISDIR, "the output is a folder", path)
-    fd, temporary = tempfile.mkstemp(prefix=".checkseal-", dir=os.path.dirname(os.path.abspath(path)))
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            yield fh
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
-
-
-def _write_atomic(path: str, content: str | bytes) -> None:
-    with _atomic_output(path) as fh:
-        fh.write(content.encode("utf-8") if isinstance(content, str) else content)
-
-
 def _cmd_keygen(args: argparse.Namespace) -> int:
     from .sign.local import LocalKeySigner, write_private_pem, write_public_pem
 
-    if args.pub and os.path.realpath(args.pub) == os.path.realpath(args.out):
-        raise ValueError("--out and --pub must be different files")
-    if args.pub and os.path.lexists(args.pub):
+    check_outputs({"--out": args.out, "--pub": args.pub}, {})
+    if args.pub is not None and os.path.lexists(args.pub):
         raise FileExistsError(errno.EEXIST, "not overwriting an existing file", args.pub)
     signer = LocalKeySigner.generate()
     write_private_pem(signer, args.out)
-    if args.pub:
+    if args.pub is not None:
         try:
             write_public_pem(signer, args.pub)
         except BaseException:
@@ -81,9 +49,17 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
     return 0
 
 
+def _protect_proofs(out: str, predicate: Predicate) -> None:
+    """The reports that stored checks point to are inputs too, as far as they are local files."""
+    uris = [e.verdict.enforced_proof.uri for e in predicate.checks if e.verdict.enforced_proof is not None]
+    for uri in uris:
+        check_outputs({"--out": out}, {"the proof report": uri.removeprefix("file://")})
+
+
 def _cmd_seal(args: argparse.Namespace) -> int:
     from .sign.local import load_private_signer
 
+    check_outputs({"--out": args.out}, {"--store": args.store, "--subject": args.subject, "--key": args.key})
     subject = Subject(
         kind=SubjectKind(args.kind).value,
         digest=sha256_file(args.subject),
@@ -92,9 +68,10 @@ def _cmd_seal(args: argparse.Namespace) -> int:
     )
     store = JsonlSealStore(args.store)
     predicate = assemble(store, subject)
+    _protect_proofs(args.out, predicate)
     signer = load_private_signer(args.key)
     seal = sign_local(predicate, signer, public=False)
-    _write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
+    write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
     print(f"sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
     return 0
 
@@ -191,8 +168,12 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
     from .skillscan import seed_from_report
     from .store import CheckResult
 
-    if bool(args.key) != bool(args.out):
+    if (args.key is None) != (args.out is None):
         raise ValueError("--key and --out must be supplied together")
+    check_outputs(
+        {"--out": args.out, "--manifest-out": args.manifest_out, "--store": args.store},
+        {"--report": args.report, "--bundle": args.bundle, "--key": args.key},
+    )
 
     with open(args.report, "rb") as fh:
         report_bytes = fh.read()
@@ -210,6 +191,11 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
 
     store = JsonlSealStore(args.store)
     store.read()  # stop now if the store itself is broken
+    seal = None
+    if args.key is not None:
+        from .sign.local import load_private_signer
+
+        seal = sign_local(seed.predicate, load_private_signer(args.key), public=False)
     n = len(seed.predicate.checks)
     subject = seed.predicate.subject
     label = f"{n} scan check(s) for {subject.name} ({subject.digest[:12]}...)"
@@ -217,14 +203,11 @@ def _cmd_seal_skillscan(args: argparse.Namespace) -> int:
 
     # Sign and write first and store last: the store only grows, so after a failure
     # a second try would otherwise add the same checks again.
-    if seed.manifest_bytes is not None and args.manifest_out:
-        _write_atomic(args.manifest_out, seed.manifest_bytes)
+    if seed.manifest_bytes is not None and args.manifest_out is not None:
+        write_atomic(args.manifest_out, seed.manifest_bytes)
         done.append(f"wrote canonical bundle manifest -> {args.manifest_out} (this file IS the subject)")
-    if args.key:
-        from .sign.local import load_private_signer
-
-        seal = sign_local(seed.predicate, load_private_signer(args.key), public=False)
-        _write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
+    if seal is not None:
+        write_atomic(args.out, seal.to_intoto_jsonl() + "\n")
         done.append(f"sealed {label} -> {args.out}")
     else:
         done.append(f"stored {label} in {args.store}. To seal them, put in your own file names:")
@@ -254,6 +237,7 @@ def _seal_command(args: argparse.Namespace, subject: Subject, *, archive: bool) 
 def _cmd_seal_keyless(args: argparse.Namespace) -> int:
     from .seal import sign_keyless
 
+    check_outputs({"--out": args.out}, {"--store": args.store, "--subject": args.subject})
     subject = Subject(
         kind=SubjectKind(args.kind).value,
         digest=sha256_file(args.subject),
@@ -261,8 +245,9 @@ def _cmd_seal_keyless(args: argparse.Namespace) -> int:
         media_type=args.media_type,
     )
     predicate = assemble(JsonlSealStore(args.store), subject)
+    _protect_proofs(args.out, predicate)
     # Signing adds a permanent public log entry, so the output comes first.
-    with _atomic_output(args.out) as fh:
+    with atomic_output(args.out, keep=True) as fh:
         seal = sign_keyless(predicate, identity_token=args.identity_token)
         fh.write((seal.bundle_json or "").encode("utf-8"))
     print(f"keyless-sealed {len(predicate.checks)} check(s) for {subject.name} -> {args.out}")
