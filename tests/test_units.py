@@ -23,7 +23,7 @@ from checkseal.model import (
 from checkseal.profile import validate_n1_profile
 from checkseal.seal import assemble, sign_local
 from checkseal.statement import build_statement, parse_statement, statement_bytes
-from checkseal.store import CheckResult, JsonlSealStore, SealStore
+from checkseal.store import CheckResult, JsonlSealStore, SealStore, effective_entry
 from checkseal.trust import check_invariant_e1, render_trust_floor, trust_floor
 from checkseal.verify import verify_local_seal
 from conftest import make_entry, make_subject
@@ -369,3 +369,73 @@ def test_a_check_says_when_it_ran_before_it_is_stored_or_sealed(tmp_path, local_
     report = verify_local_seal(str(tmp_path / "s"), local_signer.verifier(), subject_bytes=b"body")
     assert report.ok
     assert f"(the producer's word): {one_line(ran_at)}" in report.render()
+
+
+def _lowered(entries):
+    return [effective_entry(entry, Authority.INGESTED) for entry in entries]
+
+
+class _LowersEntries(JsonlSealStore):
+    def read_for_subject(self, digest):
+        return _lowered(super().read_for_subject(digest))
+
+
+class _LowersRows(JsonlSealStore):
+    def read(self):
+        return [replace(row, source_trust=Authority.INGESTED) for row in super().read()]
+
+
+class _LowersResults(_LowersEntries):
+    def results_for_subject(self, digest):  # newer than both, so this one counts
+        found = super().results_for_subject(digest)
+        return [replace(r, entry=effective_entry(r.entry, Authority.AGENT)) for r in found]
+
+
+class _Mixin:
+    def read_for_subject(self, digest):
+        return _lowered(super().read_for_subject(digest))
+
+
+class _Mixed(_Mixin, JsonlSealStore):
+    pass
+
+
+class _Wrapped:
+    def __init__(self, path):
+        self._inner = JsonlSealStore(path)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def read_for_subject(self, digest):
+        return _lowered(self._inner.read_for_subject(digest))
+
+
+def _patched(path):
+    store = JsonlSealStore(path)
+    inherited = store.read_for_subject
+    store.read_for_subject = lambda digest: _lowered(inherited(digest))
+    return store
+
+
+@pytest.mark.parametrize(
+    ("make", "trust"),
+    [
+        (JsonlSealStore, Authority.OPERATOR),
+        (type("Child", (JsonlSealStore,), {}), Authority.OPERATOR),
+        (_LowersEntries, Authority.INGESTED),
+        (type("Grandchild", (_LowersEntries,), {}), Authority.INGESTED),
+        (_LowersRows, Authority.INGESTED),
+        (_LowersResults, Authority.AGENT),
+        (_Mixed, Authority.INGESTED),
+        (_Wrapped, Authority.INGESTED),
+        (_patched, Authority.INGESTED),
+    ],
+)
+def test_the_newest_way_of_a_store_to_give_its_checks_counts(tmp_path, make, trust):
+    store, subject = make(str(tmp_path / "t0.jsonl")), make_subject()
+    store.append(CheckResult(subject, make_entry(authority=Authority.OPERATOR)))
+    [entry] = assemble(store, subject).checks
+    assert entry.provenance.authority is trust
+    with pytest.raises(VCRError, match="stored for"):
+        assemble(store, _wrong_kind(subject))
