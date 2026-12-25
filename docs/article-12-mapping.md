@@ -6,7 +6,8 @@ creates no obligation. If you need Article 12 compliance, you need counsel, not 
 
 ## Why this note exists
 
-Article 12 of the EU AI Act (record-keeping, in force for enforcement since 2026-08-02) asks
+Article 12 of the EU AI Act is about record-keeping. The regulation itself sets the dates from which
+its parts apply, and those dates have been changed, so check the current text. Article 12 asks
 high-risk AI systems for automatic recording of events over the system's lifetime, sufficient
 traceability to reconstruct operation, and records that can be trusted after the fact. Analysts
 note there is no mature, agreed provenance standard for AI agents. The observation here is
