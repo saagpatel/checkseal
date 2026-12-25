@@ -60,6 +60,7 @@ jobs:
             --subject "$RECEIPT" \
             --name "$NAME" \
             --kind artifact \
+            --media-type application/x-operant-j-vcr+jsonl \
             --out operant-j.sigstore.json
 
       - name: Self-verify the bundle (full Verifier Contract)

@@ -61,7 +61,8 @@ def main() -> None:
     else:
         print(f"populated store with {len(entries)} observed judge checks for {subject.name} -> {args.store}")
         print(f"  next: checkseal seal-keyless --store {args.store} --subject {args.receipt} \\")
-        print(f"        --name '{subject.name}' --kind artifact --out operant-j.sigstore.json")
+        print(f"        --name '{subject.name}' --kind artifact --media-type {subject.media_type} \\")
+        print("        --out operant-j.sigstore.json")
     print(f"  subject (receipt) sha256 : {subject.digest}")
     print("  checks all enforced=observed, no enforced_proof (a benchmark observes; it enforces nothing)")
 

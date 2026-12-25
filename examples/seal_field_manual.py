@@ -30,7 +30,6 @@ from checkseal.model import (
     Enforced,
     Evidence,
     EvidenceKind,
-    Predicate,
     Provenance,
     Result,
     Runner,
