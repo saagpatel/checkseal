@@ -11,12 +11,23 @@ import { parseUniqueJson, renderReport, verifySeal } from "./checkseal_verify.mj
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+// Amortize Python startup, never the signature. Each test consumes its own
+// freshly signed seal and wrong key. Refill on demand for larger suites.
+const batchSize = 5;
+const fixtures = [];
 function fixture() {
-  const out = execFileSync("python3", ["tests/gen_js_fixture.py"], {
-    cwd: repoRoot,
-    env: { ...process.env, PYTHONPATH: "src" },
-  });
-  return JSON.parse(out.toString());
+  if (!fixtures.length) {
+    const out = execFileSync("python3", ["tests/gen_js_fixture.py", "--count", String(batchSize)], {
+      cwd: repoRoot,
+      env: { ...process.env, PYTHONPATH: "src" },
+      encoding: "utf8",
+    });
+    for (const line of out.trimEnd().split("\n")) fixtures.push(JSON.parse(line));
+    assert.equal(fixtures.length, batchSize);
+    const keys = fixtures.flatMap((f) => [f.pubkey_raw_b64, f.wrong_pubkey_raw_b64]);
+    assert.equal(new Set(keys).size, 2 * batchSize);
+  }
+  return fixtures.pop();
 }
 
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
