@@ -1,5 +1,6 @@
 """Exercise selection in a child process without recursively launching a suite."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -8,12 +9,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = """
+import json
 import runpy
 import sys
 import pytest
 
-# Stop at the runner boundary. The selector prints its full file list first.
-pytest.main = lambda *args, **kwargs: 77
+# Report what pytest actually receives, independently of the selector's banner.
+def capture(args, **kwargs):
+    print(json.dumps(args))
+    return 77
+
+pytest.main = capture
 if sys.argv.pop(1) == "bad-signature":
     import checkseal.sign.keyless as adapter
     adapter.verify_bundle_keyless = lambda: None
@@ -31,8 +37,13 @@ def _select(*paths, mode="normal"):
 def test_local_signer_selects_key_io_and_receipt_checks(prefix):
     result = _select(f"{prefix}src/checkseal/sign/local.py")
     assert result.returncode == 77, result.stderr
-    assert "tests/test_key_io.py" in result.stdout
-    assert "tests/test_end_to_end.py" in result.stdout
+    args = json.loads(result.stdout.splitlines()[-1])
+    assert sorted(arg for arg in args if not arg.startswith("-")) == [
+        "tests/test_end_to_end.py",
+        "tests/test_honesty.py",
+        "tests/test_key_io.py",
+        "tests/test_propagation.py",
+    ]
 
 
 def test_dot_prefix_keeps_the_keyless_signature_guard():
