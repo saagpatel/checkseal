@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("paths", nargs="+")
-paths = parser.parse_args().paths
+# Normalize spelling once for selection and the later keyless guard. Keep ".." for rejection.
+paths = [Path(path).as_posix() for path in parser.parse_args().paths]
 
 # Whole test files, including end-to-end consumers. Never guess by substring.
 proof = {"honesty", "propagation", "end_to_end"}
@@ -28,7 +29,7 @@ groups = {
     "src/checkseal/hbresolve.py": proof,
     "src/checkseal/trust.py": proof | {"units"},
     "src/checkseal/sign/keyless.py": {"keyless_api", "end_to_end"},
-    "src/checkseal/sign/local.py": proof,
+    "src/checkseal/sign/local.py": proof | {"key_io"},
     "src/checkseal/dsse.py": proof | {"units"},
     "src/checkseal/statement.py": proof | {"units"},
     "src/checkseal/profile.py": proof | {"units"},
