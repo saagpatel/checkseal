@@ -115,4 +115,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--count", type=int, default=1, help="one fresh signed fixture per line")
+    for _ in range(parser.parse_args().count):
+        main()

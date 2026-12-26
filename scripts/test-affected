@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Run focused receipt checks for explicit repo-relative paths.
+
+Activate the dev + keyless environment first. Pass src/checkseal/hbresolve.py,
+trust, profile, DSSE, statement or signing modules, the JS verifier or generator,
+or individual test files. The keyless selection checks offline contracts only.
+The JS path runs the Node suite. Run make check for Python/JS parity, property
+tests, shared helpers, schema or packaging changes, and before delivery.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+os.chdir(ROOT)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("paths", nargs="+")
+paths = parser.parse_args().paths
+
+# Whole test files, including end-to-end consumers. Never guess by substring.
+proof = {"honesty", "propagation", "end_to_end"}
+groups = {
+    "src/checkseal/hbresolve.py": proof,
+    "src/checkseal/trust.py": proof | {"units"},
+    "src/checkseal/sign/keyless.py": {"keyless_api", "end_to_end"},
+    "src/checkseal/sign/local.py": proof,
+    "src/checkseal/dsse.py": proof | {"units"},
+    "src/checkseal/statement.py": proof | {"units"},
+    "src/checkseal/profile.py": proof | {"units"},
+}
+js = "js/checkseal_verify.test.mjs"
+run_node = False
+tests = set()
+for path in paths:
+    file = Path(path)
+    if file.is_absolute() or ".." in file.parts or file.resolve() != ROOT / file or not file.is_file():
+        parser.error(f"expected an existing repo-relative file: {path}")
+    if path in groups:
+        tests.update(f"tests/test_{name}.py" for name in groups[path])
+        # The Python fixture signs and validates the profile (including trust rules).
+        if path not in {"src/checkseal/hbresolve.py", "src/checkseal/sign/keyless.py"}:
+            run_node = True
+        if "keyless_api" in groups[path]:
+            tests.update(map(str, Path("tests").glob("test_keyless_*.py")))
+    elif path in {js, "js/checkseal_verify.mjs", "tests/gen_js_fixture.py"}:
+        run_node = True
+    elif file.parent == Path("tests") and file.match("test_*.py"):
+        # Shared helpers have consumers outside their own test file. Some suites
+        # also exercise long-running interruption and parity matrices.
+        if file.stem in {
+            "test_end_to_end",
+            "test_files",
+            "test_skillscan",
+            "test_interrupts",
+        } or file.stem.startswith("test_inv_"):
+            parser.error(f"shared or extensive tests in {path}, run make check")
+        tests.add(str(file))
+    else:
+        parser.error(f"no focused checks for {path}, run the full suites")
+
+required = tests | ({js, "js/checkseal_verify.mjs", "tests/gen_js_fixture.py"} if run_node else set())
+for path in required:
+    if Path(path).resolve() != ROOT / path or not Path(path).is_file():
+        parser.error(f"missing or symlinked dependency: {path}")
+if set(map(str, Path("tests").glob("test_*.py"))) <= tests:
+    parser.error("broad change, run the full suites")
+
+print("Focused checks only. Run make check for full coverage, including parity.", flush=True)
+
+# A same-size edit within one second can otherwise reuse an old .pyc.
+with tempfile.TemporaryDirectory() as cache:
+    os.environ.update(
+        PYTHONPATH=str(ROOT / "src"),
+        PYTHONPYCACHEPREFIX=cache,
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTEST_ADDOPTS="",
+        PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+    )
+    if tests:
+        import pytest
+
+        sys.path.insert(0, str(ROOT / "src"))
+        sys.pycache_prefix = cache
+        sys.dont_write_bytecode = True
+
+        if "src/checkseal/sign/keyless.py" in paths:
+            # These adapters are lazy imports. Check their real call signatures
+            # without invoking a signer, discovering credentials or making requests.
+            from inspect import signature
+
+            from checkseal.sign.keyless import sign_statement_keyless, verify_bundle_keyless
+
+            signature(sign_statement_keyless).bind({}, identity_token=None)
+            signature(verify_bundle_keyless).bind("", expected_identity="", expected_issuer="")
+
+        class RequireExecution:
+            def pytest_collection_finish(self, session):
+                collected = {str(item.path.relative_to(ROOT)) for item in session.items}
+                if missing := tests - collected:
+                    pytest.exit(f"no tests collected from {sorted(missing)}", returncode=1)
+
+            def pytest_runtest_logreport(self, report):
+                if report.skipped:
+                    pytest.exit(f"skipped {report.nodeid}", returncode=1)
+
+        print("Python:", *sorted(tests), flush=True)
+        code = pytest.main(["-q", "-rs", *sorted(tests)], plugins=[RequireExecution()])
+        if code:
+            sys.exit(code)
+    if run_node:
+        print("Node:", js, flush=True)
+        result = subprocess.run(["node", "--test", "--test-reporter=tap", js], capture_output=True, text=True)
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        if result.returncode:
+            sys.exit(result.returncode)
+        # Node may count an empty test file as one successful file-level test.
+        totals = dict(re.findall(r"^# (pass|skipped|todo|cancelled) (\d+)$", result.stdout, re.M))
+        if int(totals.pop("pass", "0")) < 17 or totals != {"skipped": "0", "todo": "0", "cancelled": "0"}:
+            sys.exit("Expected at least 17 Node checks, without skips or TODOs")
