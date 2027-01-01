@@ -15,9 +15,12 @@ reviewed, exercised only where its preconditions hold.
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 from ..digest import canonical_bytes
+from ..json_utils import loads_unique_json
 from ..model import NotSigned, VCRError
 from .base import Identity, SigningTier
 
@@ -96,6 +99,30 @@ def as_sigstore_reads(bundle_json: str) -> str:
     return Bundle.from_json(bundle_json).to_json()
 
 
+def _refuse_repeated_fields(bundle_json: str) -> None:
+    """A keyless seal is read as strictly as a local one, before sigstore reads it.
+
+    sigstore keeps the last of two members with one name, and also takes a field in two spellings
+    (``payloadType`` and ``payload_type``), so a reader of the file could see another seal than the
+    one that was verified. Raises VCRError.
+    """
+
+    def check(value: Any) -> None:
+        if isinstance(value, dict):
+            names = {re.sub("_(.)", lambda m: m.group(1).upper(), name) for name in value}
+            if len(names) != len(value):
+                raise VCRError("duplicate JSON object member (one field in two spellings)")
+            value = list(value.values())
+        if isinstance(value, list):
+            for item in value:
+                check(item)
+
+    try:
+        check(loads_unique_json(bundle_json))
+    except json.JSONDecodeError as exc:
+        raise VCRError(f"InvalidBundle: not valid JSON ({exc})") from exc
+
+
 def verify_bundle_keyless(
     bundle_json: str,
     *,
@@ -113,6 +140,7 @@ def verify_bundle_keyless(
     """
     _require_text("identity", expected_identity)
     _require_text("issuer", expected_issuer)
+    _refuse_repeated_fields(bundle_json)
     _import_sigstore()
     from sigstore.errors import Error as SigstoreError
     from sigstore.errors import VerificationError

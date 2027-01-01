@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `verify-keyless` and `verify_keyless_seal` refuse a seal with a member twice, as the local verifier
+  already did. Before, Sigstore kept one of the two and said nothing. They also refuse one field
+  given in both of the spellings that Sigstore takes (`payloadType` and `payload_type`).
+
 ## 0.1.2
 
 **What to do when you update from 0.1.1**
