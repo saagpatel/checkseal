@@ -54,13 +54,13 @@ no HarnessBench proof — it renders `trust_floor: surfaced`, never a bare
 "enforced". This is the honesty rule in practice: assert only what the evidence
 supports.
 
-## Verify it yourself
+## You cannot verify this one yourself
 
-```bash
-checkseal verify examples/local-key/field-manual.intoto.jsonl \
-  --subject /path/to/session-42-field-manual.md \
-  --pubkey examples/local-key/field-manual.verify-key.pem
-```
+The sealed file is the author's private copy of the manual and is not in this
+repo, so `checkseal verify` has no subject to check
+`examples/local-key/field-manual.intoto.jsonl` against. Read it as a format
+example. To check a seal with files you do have, run `make verify-examples`, or
+use the local-key harness config command further down.
 
 ## Tiers
 
