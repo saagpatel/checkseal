@@ -1,3 +1,35 @@
+# Check every signed example with one command
+
+```bash
+git clone https://github.com/saagpatel/checkseal && cd checkseal
+make verify-examples        # needs uv and the internet (Sigstore's trust root)
+```
+
+It asks for no key and no file from anyone. For each example it checks the
+Sigstore signature, that the signer is this repository's own seal workflow on
+`main`, and that the file is the one that was sealed. Then it tampers with a
+copy (one letter in the receipt, one bit in the bundle, a wrong signer) and
+expects each to be refused. Exit 0 means all of that held.
+
+| Example | Signed by | Files in `examples/artifacts/` |
+| --- | --- | --- |
+| Harness config, enforced (with its HarnessBench report) | `seal-harness-config.yml` | `harness-config.sigstore.json`, the config manifest, the report |
+| Public PDF skill scan | `seal-skillscan.yml` | `anthropic-skills-pdf.sigstore.json`, its subject manifest, `anthropic-skills-pdf.skillscan.v1.json` |
+| Five judge receipts (OPERANT-J) | `seal-operant-j.yml` | `operant-j-*-refusal-probe.sigstore.json` and the matching `.vcr.jsonl` |
+
+**The PDF skill scan row is not signed yet**, so `make verify-examples` fails on it until
+`anthropic-skills-pdf.sigstore.json` is added. That failure is on purpose.
+
+The judge receipts are real results, and four of the five record failed checks.
+They are checked with `--authentic-only`: the signature and the file are proven,
+not that the judge did well. The signer's name includes the branch, so seals
+only count when made on `main`. The expected signer is written in
+`verify_all.py`, not in the list. Compare it with the repository you cloned.
+`examples/local-key/` holds older examples signed with a local key; they prove
+the format, not the signer, and are not counted.
+
+---
+
 # Worked example: sealing the Field Manual
 
 A CheckSeal over a **real artifact with real evidence**, end to end. The subject
@@ -25,9 +57,9 @@ supports.
 ## Verify it yourself
 
 ```bash
-checkseal verify examples/artifacts/field-manual.intoto.jsonl \
+checkseal verify examples/local-key/field-manual.intoto.jsonl \
   --subject /path/to/session-42-field-manual.md \
-  --pubkey examples/artifacts/field-manual.verify-key.pem
+  --pubkey examples/local-key/field-manual.verify-key.pem
 ```
 
 ## Tiers
@@ -73,22 +105,18 @@ proof line shows the resolution.
 
 ## Verify it yourself
 
-The matching public verification key for the vendored harness-config seal is
-not included in this checkout. Obtain that original public key through a trusted
-channel before attempting signature verification; generating a new key will not
-verify the existing seal. With that key:
+The public check is the keyless seal (`harness-config.sigstore.json`), covered
+above. The older local-key twin is checked like this:
 
 ```bash
-checkseal verify examples/artifacts/harness-config.intoto.jsonl \
+checkseal verify examples/local-key/harness-config.intoto.jsonl \
   --subject examples/artifacts/harnessbench-semantic-clean-room.config-manifest.json \
-  --pubkey /path/to/matching-public-key.pem \
+  --pubkey examples/local-key/harness-config.verify-key.pem \
   --proof-root .
 ```
 
 Run from the repo root: `--proof-root .` lets the verifier open the report at its
 repo-relative `enforced_proof.uri`. Without it the enforced claim stays unproven.
-For a self-contained offline check without the original key, use the
-synthetic CLI test in [Development verification](../README.md#development-verification).
 `examples/seal_harness_config.py` can create a new demonstration seal with your
 own local key; direct its store/seal outputs to a temporary directory and keep
 the vendored receipt intact. With `--runner` you say where HarnessBench ran, not where

@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "note": "Each entry names a seal, the file it vouches for, and the checkseal workflow that signed it. The script builds the expected signer from the workflow name; this list cannot name any other signer.",
+  "entries": [
+    {
+      "name": "harness-config (enforced, with its HarnessBench report)",
+      "bundle": "artifacts/harness-config.sigstore.json",
+      "subject": "artifacts/harnessbench-semantic-clean-room.config-manifest.json",
+      "workflow": "seal-harness-config.yml",
+      "proof_root": true,
+      "authentic_only": false
+    },
+    {
+      "name": "public PDF skill scan (pinned public skill bundle)",
+      "bundle": "artifacts/anthropic-skills-pdf.sigstore.json",
+      "subject": "artifacts/anthropic-skills-pdf.subject-manifest.json",
+      "workflow": "seal-skillscan.yml",
+      "proof_root": false,
+      "authentic_only": true,
+      "status": "AWAITING SIGNATURE: the bundle file does not exist yet, so this entry fails on purpose"
+    },
+    {
+      "name": "judge receipt: gemini",
+      "bundle": "artifacts/operant-j-gemini-refusal-probe.sigstore.json",
+      "subject": "artifacts/operant-j-gemini-refusal-probe.vcr.jsonl",
+      "workflow": "seal-operant-j.yml",
+      "proof_root": false,
+      "authentic_only": true
+    },
+    {
+      "name": "judge receipt: deepseek",
+      "bundle": "artifacts/operant-j-deepseek-refusal-probe.sigstore.json",
+      "subject": "artifacts/operant-j-deepseek-refusal-probe.vcr.jsonl",
+      "workflow": "seal-operant-j.yml",
+      "proof_root": false,
+      "authentic_only": true
+    },
+    {
+      "name": "judge receipt: nemotron",
+      "bundle": "artifacts/operant-j-nemotron-refusal-probe.sigstore.json",
+      "subject": "artifacts/operant-j-nemotron-refusal-probe.vcr.jsonl",
+      "workflow": "seal-operant-j.yml",
+      "proof_root": false,
+      "authentic_only": true
+    },
+    {
+      "name": "judge receipt: qwen3",
+      "bundle": "artifacts/operant-j-qwen3-refusal-probe.sigstore.json",
+      "subject": "artifacts/operant-j-qwen3-refusal-probe.vcr.jsonl",
+      "workflow": "seal-operant-j.yml",
+      "proof_root": false,
+      "authentic_only": true
+    },
+    {
+      "name": "judge receipt: sonnet",
+      "bundle": "artifacts/operant-j-sonnet-refusal-probe.sigstore.json",
+      "subject": "artifacts/operant-j-sonnet-refusal-probe.vcr.jsonl",
+      "workflow": "seal-operant-j.yml",
+      "proof_root": false,
+      "authentic_only": true
+    }
+  ]
+}
