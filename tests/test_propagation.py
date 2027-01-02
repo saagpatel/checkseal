@@ -332,7 +332,7 @@ def test_a_resolver_may_return_any_kind_of_bytes():
 def test_the_bundled_harnessbench_report_proves_the_bundled_seal():
     # DESIGN.md and examples/README.md describe exactly this.
     root = Path(__file__).resolve().parents[1]
-    line = (root / "examples/artifacts/harness-config.intoto.jsonl").read_text(encoding="utf-8")
+    line = (root / "examples/local-key/harness-config.intoto.jsonl").read_text(encoding="utf-8")
     envelope = Envelope.from_jsonable(loads_unique_json(line.splitlines()[0]))
     (entry,) = parse_statement(loads_unique_json(envelope.payload)).checks
     proof = entry.verdict.enforced_proof

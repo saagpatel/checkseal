@@ -72,7 +72,7 @@ def test_the_reviewed_record_is_sealed(tmp_path, monkeypatch):
 def test_the_reviewed_record_is_the_one_in_the_committed_seal():
     from checkseal.verify import load_envelope
 
-    envelope = load_envelope(str(ROOT / "examples" / "artifacts" / "field-manual.intoto.jsonl"))
+    envelope = load_envelope(str(ROOT / "examples" / "local-key" / "field-manual.intoto.jsonl"))
     checks = json.loads(envelope.payload)["predicate"]["checks"]
     digest = {c["check"]["id"]: c["evidence"]["digest"]["sha256"] for c in checks}["review/rights-gate"]
     source = (ROOT / "examples" / "seal_field_manual.py").read_text(encoding="utf-8")
