@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
+
+A security release for keyless seals. If you only use local keys, nothing changes for you.
 
 - `verify-keyless` and `verify_keyless_seal` refuse a seal with a member twice, as the local verifier
   already did. Before, Sigstore kept one of the two and said nothing. They also refuse one field
